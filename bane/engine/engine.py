@@ -155,3 +155,6 @@ class Engine:
         self.renderer.draw_text(
             f"Stack: {self.state_machine.stack_depth}", 2, 22, (0, 255, 0)
         )
+        debug_text = getattr(state, "debug_text", None)
+        if callable(debug_text):
+            self.renderer.draw_text(debug_text(), 2, 32, (0, 255, 0))

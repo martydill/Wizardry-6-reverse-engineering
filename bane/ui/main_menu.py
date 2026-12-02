@@ -7,12 +7,8 @@ from typing import TYPE_CHECKING, Any
 import pygame
 
 from bane.engine.renderer import (
-    COLOR_TEXT,
     COLOR_TEXT_DIM,
     COLOR_TEXT_HIGHLIGHT,
-    COLOR_UI_BG,
-    COLOR_UI_BORDER,
-    ORIGINAL_HEIGHT,
     ORIGINAL_WIDTH,
 )
 from bane.engine.state_machine import State, StateMachine
@@ -21,17 +17,15 @@ if TYPE_CHECKING:
     from bane.engine.engine import Engine
 
 
+# Only list items that actually do something. Add Continue / Load Game /
+# Options back here once they are implemented.
 MENU_ITEMS = [
     "New Game",
-    "Continue",
-    "Load Game",
-    "Options",
     "Quit",
 ]
 
-TITLE_TEXT = "BANE ENGINE"
-SUBTITLE_TEXT = "Wizardry VI: Bane of the Cosmic Forge"
-VERSION_TEXT = "v0.1.0"
+TITLE_TEXT = "WIZARDRY VI"
+SUBTITLE_TEXT = "Bane of the Cosmic Forge"
 
 
 class MainMenuState(State):
@@ -41,7 +35,6 @@ class MainMenuState(State):
         super().__init__(state_machine)
         self._engine: Engine | None = None
         self._selected = 0
-        self._blink_timer = 0.0
 
     def on_enter(self, **kwargs: Any) -> None:
         self._engine = kwargs.get("engine")
@@ -66,10 +59,9 @@ class MainMenuState(State):
         elif item == "New Game":
             from bane.ui.exploration import ExplorationState
             self.state_machine.push(ExplorationState, engine=self._engine)
-        # TODO: Continue, Load Game, Options
 
     def update(self, dt: float) -> None:
-        self._blink_timer += dt
+        pass
 
     def render(self, surface: pygame.Surface) -> None:
         surface.fill((10, 5, 20))
@@ -79,26 +71,18 @@ class MainMenuState(State):
             return
 
         # Title
-        renderer.draw_text_centered(TITLE_TEXT, 30, COLOR_TEXT_HIGHLIGHT)
-        renderer.draw_text_centered(SUBTITLE_TEXT, 45, COLOR_TEXT)
+        renderer.draw_text_centered(TITLE_TEXT, 60, COLOR_TEXT_HIGHLIGHT)
+        renderer.draw_text_centered(SUBTITLE_TEXT, 72, COLOR_TEXT_DIM)
 
-        # Menu items
-        menu_y = 90
+        # Menu items. The selection marker is drawn separately so the label
+        # itself stays centered and does not jump when the selection moves.
+        menu_y = 110
         for i, item in enumerate(MENU_ITEMS):
-            if i == self._selected:
-                # Highlight selected item
-                color = COLOR_TEXT_HIGHLIGHT
-                prefix = "> " if int(self._blink_timer * 3) % 2 == 0 else "  "
-            else:
-                color = COLOR_TEXT_DIM
-                prefix = "  "
-
-            renderer.draw_text_centered(f"{prefix}{item}", menu_y + i * 14, color)
-
-        # Version
-        renderer.draw_text(VERSION_TEXT, 4, ORIGINAL_HEIGHT - 12, COLOR_TEXT_DIM)
-
-        # Instructions
-        renderer.draw_text_centered(
-            "Arrow keys to navigate, Enter to select", ORIGINAL_HEIGHT - 20, COLOR_TEXT_DIM
-        )
+            selected = i == self._selected
+            color = COLOR_TEXT_HIGHLIGHT if selected else COLOR_TEXT_DIM
+            y = menu_y + i * 14
+            renderer.draw_text_centered(item, y, color)
+            if selected:
+                text_w = renderer.font.size(item)[0]
+                marker_x = (ORIGINAL_WIDTH - text_w) // 2 - 8
+                renderer.draw_text(">", marker_x, y, color)

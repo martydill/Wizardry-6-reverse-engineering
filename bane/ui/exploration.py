@@ -40,6 +40,7 @@ class ExplorationState(State):
     def on_enter(self, **kwargs: Any) -> None:
         self._engine = kwargs.get("engine")
         self._add_message("You enter the dungeon...")
+        self._add_message("Arrows/WASD move, Q/E strafe, Esc for menu")
 
         # Load save game position if available
         if self._engine:
@@ -71,10 +72,8 @@ class ExplorationState(State):
                     self._try_move(backward)
                 elif event.key == pygame.K_LEFT or event.key == pygame.K_a:
                     self._position = self._position.turn_left()
-                    self._add_message(f"Facing {self._position.facing.name}")
                 elif event.key == pygame.K_RIGHT or event.key == pygame.K_d:
                     self._position = self._position.turn_right()
-                    self._add_message(f"Facing {self._position.facing.name}")
                 elif event.key == pygame.K_q:
                     # Strafe left
                     strafe = MapPosition(
@@ -146,6 +145,11 @@ class ExplorationState(State):
             return pos.forward()
         return None
 
+    def debug_text(self) -> str:
+        """Map position, shown in the F12 debug overlay."""
+        p = self._position
+        return f"L{p.level} ({p.x},{p.y})"
+
     def update(self, dt: float) -> None:
         if self._message_timer > 0:
             self._message_timer -= dt
@@ -169,44 +173,35 @@ class ExplorationState(State):
             (80, 60, 100), filled=False,
         )
 
-        # Compass
-        compass_x = VIEWPORT_X + VIEWPORT_W + 8
-        compass_y = VIEWPORT_Y
-        renderer.draw_text("Compass", compass_x, compass_y, COLOR_TEXT_DIM)
-        facing_str = self._position.facing.name
-        renderer.draw_text(facing_str, compass_x, compass_y + 12, COLOR_TEXT_HIGHLIGHT)
-
-        # Position info
+        # Compass: the heading alone is self-explanatory.
+        side_x = VIEWPORT_X + VIEWPORT_W + 8
+        side_w = ORIGINAL_WIDTH - side_x - 4
         renderer.draw_text(
-            f"L{self._position.level} ({self._position.x},{self._position.y})",
-            compass_x, compass_y + 28, COLOR_TEXT_DIM,
+            self._position.facing.name, side_x, VIEWPORT_Y, COLOR_TEXT_HIGHLIGHT
         )
 
-        # Party status (right side)
-        party_x = VIEWPORT_X + VIEWPORT_W + 8
-        party_y = VIEWPORT_Y + 50
+        # Party status: name with HP (and SP, for casters) bars beneath it,
+        # kept within the screen and alongside the viewport.
+        party_y = VIEWPORT_Y + 16
         chars = self._engine.resources.get_characters()
         for i, char in enumerate(chars[:6]):
             y = party_y + i * 16
             name_color = COLOR_TEXT if char.is_alive() else (150, 40, 40)
-            renderer.draw_text(char.name[:8], party_x, y, name_color)
-            # HP bar
-            renderer.draw_bar(party_x + 60, y + 1, 30, 5, char.hp_current, char.hp_max, COLOR_HP_BAR)
-            # SP bar
+            renderer.draw_text(char.name[:10], side_x, y, name_color)
+            renderer.draw_bar(side_x, y + 8, side_w, 2, char.hp_current, char.hp_max, COLOR_HP_BAR)
             if char.sp_max > 0:
-                renderer.draw_bar(party_x + 60, y + 7, 30, 3, char.sp_current, char.sp_max, COLOR_SP_BAR)
+                renderer.draw_bar(
+                    side_x, y + 11, side_w, 2, char.sp_current, char.sp_max, COLOR_SP_BAR
+                )
 
-        # Message log (bottom)
-        msg_y = VIEWPORT_Y + VIEWPORT_H + 8
-        renderer.draw_rect(4, msg_y - 2, ORIGINAL_WIDTH - 8, 70, (15, 10, 20))
-        renderer.draw_rect(4, msg_y - 2, ORIGINAL_WIDTH - 8, 70, (60, 50, 80), filled=False)
-        for i, msg in enumerate(self._message_log[-5:]):
-            alpha = 1.0 if i == len(self._message_log[-5:]) - 1 else 0.6
-            color = COLOR_TEXT if alpha > 0.8 else COLOR_TEXT_DIM
-            renderer.draw_text(msg[:50], 8, msg_y + i * 12, color)
-
-        # Controls hint
-        renderer.draw_text(
-            "WASD/Arrows:Move  Q/E:Strafe  M:Map  C:Camp  ESC:Back",
-            4, ORIGINAL_HEIGHT - 10, COLOR_TEXT_DIM,
-        )
+        # Message log (bottom), sized to the space actually left on screen.
+        log_top = VIEWPORT_Y + VIEWPORT_H + 6
+        log_h = ORIGINAL_HEIGHT - log_top - 4
+        line_h = 10
+        visible = max(1, (log_h - 4) // line_h)
+        renderer.draw_rect(4, log_top, ORIGINAL_WIDTH - 8, log_h, (15, 10, 20))
+        renderer.draw_rect(4, log_top, ORIGINAL_WIDTH - 8, log_h, (60, 50, 80), filled=False)
+        recent = self._message_log[-visible:]
+        for i, msg in enumerate(recent):
+            color = COLOR_TEXT if i == len(recent) - 1 else COLOR_TEXT_DIM
+            renderer.draw_text(msg[:60], 8, log_top + 3 + i * line_h, color)
