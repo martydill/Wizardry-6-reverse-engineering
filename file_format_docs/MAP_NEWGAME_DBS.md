@@ -57,9 +57,10 @@ saves it the same way.
 | 0x000 | 16×10 | 0x33F8 | Persistent per-map event flags, 80 bits per map. At map entry they are copied to the live set at `0x4EEC + map*10`. |
 | 0x0A0 | 8 | 0x3498 | Global flag bitmap (event opcode 0x18 tests it). |
 | 0x0A8 | 64 | 0x34A0 | 32 × u16 NPC state words, `0x34A0 + npc*2` (WMNPC). |
-| 0x0E8 | 0x60 | 0x34E0 | Unknown; all zero in both NEWGAME and SCENARIO.HDR. |
+| 0x0E8 | 0x60 | 0x34E0 | Never addressed directly by any overlay (spare); all zero in both NEWGAME and SCENARIO.HDR. |
 | 0x148 | 0x28 | 0x3540 | Install path string (`C:\BANE\` in SCENARIO.HDR, empty in NEWGAME). |
-| 0x170 | 0x14 | 0x3568 | Unknown, zero. |
+| 0x170 | 3 | 0x3568 | Start-up config read by WINIT 0x4A9A: a flag, then a 16-bit value (0x3569 high, 0x356A low), passed to WROOT 0x3519. Zero in shipped files. |
+| 0x173 | 0x11 | 0x356B | Never addressed directly; zero. |
 | 0x184 | 0x14 | 0x357C | Runtime path buffer. |
 | 0x198 | 6 | 0x3590 | Config bytes. 0x3592 is compared against 5. |
 
@@ -104,8 +105,8 @@ holds only if row 0 is drawn at the top.
 | 0x1F8 | 0x180 | 4-bit × 768 | Feature ID per cell. |
 | 0x378 | 0xC0 | 2-bit × 768 | Feature facing per cell (the direction a wall-mounted feature faces). |
 | 0x438 | 2 | — | Padding (zero in every map). |
-| 0x43A | 0x60 | 1-bit × 768 | Special floor A: pit, chasm or water (see below). |
-| 0x49A | 0x60 | 1-bit × 768 | Special B: overhead/ceiling marker; blocks movement on map 2 (see below). |
+| 0x43A | 0x60 | 1-bit × 768 | Special A: pit, chute or water, depending on the map (see below). |
+| 0x49A | 0x60 | 1-bit × 768 | Special B: ceiling marker; solid rock on map 2 (see below). |
 | 0x4FA | 0x18 | 3-bit × 60 | Lair seed local column, 5 per block (`block*5+i`). |
 | 0x512 | 0x18 | 3-bit × 60 | Lair seed local row, 5 per block. |
 | 0x52A | 12 | 2 × 4-bit | Per-block encounter table indices: low nibble = first, high nibble = second. |
@@ -121,13 +122,19 @@ WMAZE 0x4597(table) builds a group as follows:
 - Monster = `table[row][tier]`.
 
 The table for a block is the low-nibble index with probability `+0x536[block]`%,
-and the high-nibble index otherwise.
+and the high-nibble index otherwise (0x4604: `getbits4(0x52A, block*2 + sel)`).
+
+**Encounter rate.** After each step that triggers nothing else, WMAZE 0x7187
+starts a random encounter when `random(1000) >= 995`: 0.5% per step. Resting
+(0x6310) can also be interrupted by an encounter from the block's tables.
 
 #### Lairs (fixed-encounter areas)
 
 At map entry, WMAZE 0x4651 flood-fills from each lair seed `(col,row)` of each
 block. The fill spreads through edges whose wall value is 0 and builds a
-768-bit bitmap at DS:0x4E08. Seeds at (0,0) are unused. Entering a marked cell
+768-bit bitmap at DS:0x4E08. The fill stays inside the block (coordinates wrap
+mod 8). Map entry (0x4963) skips a seed whose `col + row` is 0, so (0,0) means
+"no seed". Entering a marked cell
 calls 0x4604(block), which starts an encounter from that block's tables
 (state 0xA). Winning the fight erases the matching seed, so the lair stays
 cleared.
@@ -176,44 +183,55 @@ View code (WMAZE 0x7A37 and the view builders) turns a feature into a view code:
 - **Floor and ceiling features** do not depend on direction. They set flag
   arrays instead.
 
-| ID | Kind (from code) | View code / flag | Count (maps 0–13) | Old renderer label (unverified) |
-|---|---|---|---|---|
-| 0 | none | — | — | — |
-| 1 | wall-mounted | 5 | 102 | "stairs up" (doubtful) |
-| 2 | wall-mounted | 6 | 103 | "stairs down" (doubtful) |
-| 3 | wall-mounted | 8 | 192 | sconce |
-| 4 | wall-mounted | 9 | 15 | fountain |
-| 5 | wall-mounted | 0xE | 61 | secret button |
-| 6 | floor | flag array 0x50B8 | 8 | pressure plate |
-| 7 | wall-mounted | 4 | 143 | portcullis |
-| 8 | wall-mounted | 7 | 20 | shackles |
-| 9 | wall-mounted | 0xA | 86 | niche |
-| A | wall-mounted | 0xB | 7 | niche (blue box) |
-| B | wall-mounted | 0xC | 32 | niche (red box) |
-| C | wall-mounted | 0xD | 139 | niche (bones) |
-| D | floor | flag array 0x5050 | 15 | water |
-| E | floor | flag array 0x50AB | 46 | pit (floor hole) |
-| F | ceiling | flag array 0x5043 | 12 | ceiling hole |
+| ID | Kind (from code) | View code / flag | Count (maps 0–13) | Name | Evidence |
+|---|---|---|---|---|---|
+| 0 | none | — | — | — | — |
+| 1 | wall-mounted | 5 | 102 | stairs up | Always on an open edge; the cell beyond it holds a teleport in 101 of 102 cases |
+| 2 | wall-mounted | 6 | 103 | stairs down | Same pattern: 102 of 103. ID 1 leads to a lower map number more often, ID 2 to a higher one |
+| 3 | wall-mounted | 8 | 192 | sconce | Always on a solid wall; no events of its own |
+| 4 | wall-mounted | 9 | 15 | fountain | 11 of 15 carry the drink/stat event (op 0x19) |
+| 5 | wall-mounted | 0xE | 61 | button / switch | Search (39) and set-feature (24) events; sits with teleports 15 times |
+| 6 | floor | flag array 0x50B8 | 8 | pressure plate | Flag-op (7) and set-feature (7) events |
+| 7 | wall-mounted | 4 | 143 | portcullis / gate | Gate events (op 0x15) 68 times, item use 60 times |
+| 8 | wall-mounted | 7 | 20 | shackles | Unverified (old label) |
+| 9 | wall-mounted | 0xA | 86 | niche (empty) | Op 0x17 sets a looted box niche back to 9 |
+| A | wall-mounted | 0xB | 7 | niche with box (blue) | Treasure (7) and set-feature (7) events |
+| B | wall-mounted | 0xC | 32 | niche with box (red) | Treasure (34) and set-feature (35) events |
+| C | wall-mounted | 0xD | 139 | niche (bones) | Unverified (old label) |
+| D | floor | flag array 0x5050 | 15 | water | Unverified (old label); no events |
+| E | floor | flag array 0x50AB | 46 | pit (floor hole) | Trap (25) and teleport (7) events |
+| F | ceiling | flag array 0x5043 | 12 | ceiling hole | Trap events (7) |
 
-Features are drawn only. Behaviour (falling, teleporting, buttons) comes from
-event entries and the special bits. IDs 1 and 2 never share a cell with a
-teleport (opcode 1) event, so "stairs" is unlikely; ID 5 shares a cell with a
-teleport 15 times and ID 0xE 7 times. Event opcode 0x17 can rewrite a cell's
-feature and feature facing at runtime.
+Features only decide graphics. Behaviour comes from event entries and the
+special bits. Movement code at 0x5610 also checks features 1 and 2: stepping
+through the edge a stair faces suppresses the normal redraw (`[0x5032] = 0`),
+because the stair cell's teleport redraws the view. Event opcode 0x17 can
+rewrite a cell's feature and feature facing at runtime.
 
 #### Special bits
 
 - **+0x43A (A)**: the view code sets per-map floor-flag arrays. What happens on
-  entering a marked cell depends on the map (WMAZE 0x56D1, per-map jump table):
-  - Maps 0, 2, 3, 4, 6, 11: death fall (message 10000, "you fell to your death").
-  - Map 1: block 10 is a chute. The party is moved to block 4/5.
-  - Maps 8, 10, 12: the party is pushed back (0x55C5, system message 0x805),
-    unless party effect `[0x4ECA]` (probably levitation) is active.
+  entering a marked cell depends on the map (WMAZE 0x56D1, per-map jump table
+  at true 0x58E7):
+  - **Pit** (maps 0, 2, 3, 4, 6, 11): death fall, message 10000 "you fell to
+    your death".
+  - **Chute** (map 1): only in block 10. The party plays sound 8 and drops to
+    block 4 (local col+4, row+3) if col < 4, otherwise to block 5 (col−4,
+    row+3). A special-A cell in any other block of map 1 is a death fall.
+  - **Water** (maps 8, 10, 12): the party is pushed back (0x55C5) with message
+    2053 "not on water", unless the on-water flag `[0x4ECA]` is set. On map 12,
+    blocks 9–11 never push back.
   - Maps 5, 7, 9: no effect.
+
+  `[0x4ECA]` is set only by using an item whose use code is 5 while on map 8
+  (WDOPT 0x7DBE); on any other map the item fizzles (message 2055). It is
+  cleared when the party steps onto a cell without bit A, or enters any map
+  other than 8. Map 8's view code also checks it (0x7234), so this is the raft
+  or boat for crossing the river.
 - **+0x49A (B)**: in the view code it sets the ceiling flag array 0x5043 on
   maps 0, 1, 3, 4, 6, 8 and 10–13. In movement (0x582A), only on **map 2** does
-  it block the step, with system message 0x7E6. On other maps it only affects
-  drawing.
+  it block the step, with message 2022 "you are in rock". On other maps it only
+  affects drawing.
 
 ### Chunk B (0x6CC bytes): event table
 
@@ -255,15 +273,15 @@ bits 3–5 = row, bits 6–9 = block.
 
 | Op | Name | Fields |
 |---|---|---|
-| 1 | Teleport / map change | w2: target cell, bits 10–11 completion. param = target map (99 = special). w0 = variant: 0/1 plain; 2 = sound 8 plus fall damage. |
+| 1 | Teleport / map change | w2: target cell, bits 10–11 completion. param = target map; 99 becomes map −1, which leaves the maze without redrawing (special exit). w0 = variant (jump table at true 0xA365): 0/1 plain; 2 = chute (message 2052 "a chute", sound 8, delay, fall flag `[0x503E]`); 3 = does nothing; 4–6 = sound 8 then teleport (stairs; w0 6 is used 11 times). |
 | 2 | Spinner / forced move | w2: 0–7 repeat count, 8–11 allowed-direction mask, 12 animate, 13 clockwise, 14 random distance. param = distance; w1 = delay; w0 = message. |
-| 3 | Treasure | w0 = message shown on approach; w1 = message shown when opened (on map 0, 10070 "OPEN ME FIRST" → 10080 "INSIDE THE CHEST…"). w2: bit 8 = message only; bit 14 = directional, with bits 12–13 the facing. param = SCENARIO type-7 treasure index → state 0x15 (WTREA). Opened with the Open command. |
+| 3 | Treasure | param = SCENARIO type-7 treasure record (see below) → `[0x43C4]`, state 0x15 (WTREA). w0 = message shown on entry; w1 = message shown when opened (map 0: 10070 "OPEN ME FIRST" → 10080 "INSIDE THE CHEST…"). w2 bit 8: 0 = loot is given on entry; 1 = container, so entry shows only the message and the OPEN command (0xD9B2) gives the loot. Bit 14 = directional, with bits 12–13 the facing (checked by both paths). |
 | 4 | Fixed combat | param = monster ID, or, if w2 bit 3 is set, an encounter table. w2 bits 4–5 = completion. Sets `[0x4354]=1` → combat. |
 | 5 | NPC | param = NPC id (SCENARIO type 5) → state 0x12 (WMNPC). w2 bit 2 = directional, with bits 0–1 the facing. |
 | 6 | Item check | Checks whether the party holds item w0 (inventory slot flag bit 0), then BRANCH(w1, param, !found). w2 bits 0–1 = completion when the item is found. |
-| 7 | Door lock / secret | Per direction d: w2 bits 2d..2d+1 = lock (0 none; 1/2 locked → message 0x7E5; 3 = can walk through the solid wall). w2 bits 8+2d..9+2d = hidden; 2 = secret, which the Search command (0xC98E) reveals by setting the wall to 1. w1 = key item (WDOPT item use). param bits 0–4 = lock difficulty, bits 5–6 = completion. w0 = message. |
-| 8 | Search spot | If w0 > 0, show message w0; otherwise run a notice check. The Search command (0xCB2C) uses w2 bit 14 plus bits 12–13 (directional), bits 0–7 (flag to set), bit 10, and bits 8–9 (completion). |
-| 9 | Trap | w2: 0–3 damage, 4–7 level, 8–11 effect type (1–5 via 0xAA88, ≥ 6 via 0xAC34, 4 special), 12 announce, 15 no saving throw, 13–14 completion. w1 = resistance index (`char+0x152+w1`). param = sound (≥ 0xE is music). w0 = message. Avoid check: `random(54) < DEX(+0x130) − level`. |
+| 7 | Door lock / secret | Per direction d: w2 bits 2d..2d+1 = lock state, copied into `[0x4EE0+2d]` each time the cell is entered (0 none; 1 or 2 = locked: moving into a door (wall 3) in that direction shows message 2021 "locked"; movement treats 1 and 2 the same, and no difference between them has been found; 3 = can walk through the solid wall). w2 bits 8+2d..9+2d = hidden; 2 = secret, which the Search command (0xC98E) reveals by setting the wall to 1. w1 = key item (WDOPT item use). param bits 0–4 = lock difficulty, bits 5–6 = completion. w0 = message. |
+| 8 | Search spot | If w0 > 0, show message w0; otherwise run a notice check (success shows 2040 "detects something unusual"). The Search command (0xCB2C) uses w2 bit 14 plus bits 12–13 (directional), bits 0–7 (flag to set), bit 10, and bits 8–9 (completion). |
+| 9 | Trap (0xAD65) | w2 bits 8–11 = type T. **T = 4**: message 10000 "you fell to your death" and stop. Otherwise, for each character who fails the avoid check (`random(54) > DEX(+0x130) − level`): damage `0xAB3C(char, level, dmg)` unless bit 15 is set. When w1 ≠ 0, the character resists if `random(100) <= char[+0x152+w1] − 3*level`. Then T 1–5 inflicts 5261+T (1 unconscious, 2 stone, 3 dies, 5 lost), and T ≥ 6 inflicts condition T−6 (message 5244+T: silenced, frightened, asleep, paralyzed, …) via 0xAC34. w2 bits 0–3 = damage, 4–7 = level, 13–14 = completion. Bit 12: if Levitate (`[0x4EDC]`) is active, show 2056 "protected by levitation" and take no damage. param = sound (≥ 0xE is music). w0 = message. In the data, T is 0 (damage only, 37), 4 (death fall, 26), 6, 7, 11 or 14. |
 | 0xA | Set walls | w2: target cell, bit 10 = redraw, 11–12 = completion. param = four 2-bit wall values for directions 0..3. w0 = sound. |
 | 0xB | Flag op | Runs if `flag[w0] == flag[w1] == w2 bit 15`. It then applies op w2 bits 12–13 (0 clear, 1 set, 2 toggle) to flag w2 bits 0–7 of map w2 bits 8–11. Bit 14 makes it persist. param = sound. |
 | 0xC | Choice / sequence puzzle | w2: 0–3 choice count, 4–7 rounds, 8–11 sound, 12–15 options. The option texts are messages from w0; each starts with 2 ASCII digits that give its flag. w1 low/high byte = fail/success flag. param = offset of the intro message. |
@@ -274,7 +292,7 @@ bits 3–5 = row, bits 6–9 = block.
 | 0x16 | Random branch | N = w2 bits 0–7. With probability param/N, enable flag w0; otherwise flag w1. Bit 8 = persist; 9–10 = completion. Hard-coded: map 7 flag 0x18 also sets flag 0x12. |
 | 0x17 | Set feature | w2: target cell, bit 10 = redraw, 11–12 = completion. w0 = feature ID; param = feature facing; w1 = sound. |
 | 0x18 | Global flag test | BRANCH(w1, param, global_flag[w0]). w2 bits 0–1 = completion. |
-| 0x19 | Stat effect (fountain-like) | param = required facing. w0 = message. The player chooses a character. w1 = dice (high nibble = count, low nibble = sides). w2 bits select what changes: max HP, max stamina, SP, and so on. Not fully decoded. |
+| 0x19 | Fountain / drink (0xC393) | param = required facing. w0 = message. The player picks who drinks (2047 "who drinks"); dead characters (status ≥ 3) get nothing. w1 = dice: high nibble = count, low nibble = sides. For each set bit of w2 (jump table at true 0xC894): 0 +stamina (`+0x1C`, capped at `+0x1E`); 1 +SP in all 6 realms (`+0x28+4k`, cap `+0x2A+4k`); 2 +HP (`+0x18`, cap `+0x1A`); 3 cure poison (clear `+0x1A4`, `+0x127`); 4 cure paralysis (`+0x125`); 5 status 2 → 0; 6 clear conditions `+0x123/+0x124/+0x126/+0x12A/+0x12B`; 7 unused; 8 −stamina (at ≤ 0, `+0x124` asleep += 6+rand(6)); 9 −SP; 10 −HP (at ≤ 0 the character dies: status 3, death sound); 11 poison (`+0x1A4` = max(count), `+0x127` = max(roll)); 12 paralyze (`+0x125`); 13 status ≥ 2; 14 sleep (`+0x124`). Afterwards message 2048 + good + 2·bad is shown: 2048 "no effect", 2049 "refreshing", 2050 "poison", 2051 "unusual". Good = any bit 0–6; bad = any bit 8–14. |
 
 Opcodes 0xE, 0xF, 0x11, 0x12 and 0x14 are no-ops in the dispatcher and never
 appear in the data.
@@ -283,10 +301,53 @@ Opcode counts across maps 0–13: 1:262, 2:27, 3:92, 4:70, 5:40, 6:4, 7:64,
 8:86, 9:69, 0xA:12, 0xB:145, 0xC:29, 0xD:3, 0x10:265, 0x13:98, 0x15:74,
 0x16:20, 0x17:102, 0x18:18, 0x19:11.
 
-Message IDs ≥ 10000 come from MSG.DBS (`python -m loaders.message_parser ID`).
-The text matches the events: on map 0, for example, the chests' "OPEN ME
-FIRST" text sits on treasure events. Small IDs (0x7E5, 0x7E6, 0x805, …) are
-system strings that are not in MSG.DBS.
+**All** message IDs, including the system strings below 10000, come from
+MSG.DBS. WROOT 0x677 `get_string(id)` binary-searches the MSG.HDR ranges
+`(first_id, offset, count, bank)` and steps `id − first_id` length-prefixed
+records inside a 1 KB bank. `bane.data.message_parser.load_messages()` joins a
+whole range into one text, which hides short strings. Use
+`load_message_records()` (one record per ID, 5161 IDs) for those. Map-related
+system strings:
+
+| ID | Text | Used by |
+|---|---|---|
+| 2020 (0x7E4) | "ouch" | bumping into a wall |
+| 2021 (0x7E5) | "locked" | locked door (op 7) |
+| 2022 (0x7E6) | "you are in rock" | special B on map 2 |
+| 2025 | "an encounter" | random encounter |
+| 2040 | "detects something unusual" | notice check |
+| 2047 | "who drinks" | op 0x19 |
+| 2048–2051 | "no effect" / "refreshing" / "poison" / "unusual" | op 0x19 result |
+| 2052 (0x804) | "a chute" | op 1 variant 2 |
+| 2053 (0x805) | "not on water" | special A water push-back |
+| 2055 | "fizzle" | raft item used off map 8 |
+| 2056 | "protected by levitation" | trap bit 12 |
+| 5250+k | condition names (silenced, frightened, asleep, paralyzed, blinded, poisoned, diseased, …) | condition k at character `+0x122+k` |
+| 5300–5315 | trap names (NO TRAP, VORPAL BLADES, …, KISS OF DEATH) | treasure trap mask |
+| 10000 | "you fell to your death" | pits, trap type 4 |
+
+### Treasure records (SCENARIO.DBS type 7, 40 bytes)
+
+These are read by WTREA 0x951D, which uses opcode 3's param as the record
+index.
+
+| Offset | Format | Contents |
+|---|---|---|
+| +0x00 | 6 × (u16 a, u16 b, u8 kind, u8 chance) | Loot entries. Each is rolled on its own: it happens if `random(100) < chance`. |
+| +0x24 | u16 | Trap mask: bit k = trap name 5300+k may be chosen (bit 0 = "NO TRAP"). 0x65CD picks a set bit at random. |
+| +0x26 | u8 | Zero in all records. |
+| +0x27 | u8 | Trap mode: 0 = no trap step; 1 and 2 set `[0x5024]` to 0 and 1 before the trap screen (0x9021). |
+
+Kinds:
+- **1 = gold**: `random(a − b) + b`. The total is divided among the living
+  party members and added to character `+0x14` (u32).
+- **2 = item**: item `a + random(b)`.
+- **4 = experience**: `a × b`, added to every living character's `+0x0C` (u32).
+
+Treasure #1 (the "OPEN ME FIRST" chest on map 0) is LT. HEAL, CURE LT. CND,
+CURE POISON and AMULET=LIFE, as its scroll says ("a cure but twice, and
+healing thrice, one life…"). `loaders/scenario_names.py` decodes these records
+and links monster, NPC and item IDs to their names.
 
 ---
 
@@ -298,10 +359,10 @@ system strings that are not in MSG.DBS.
 | w1–w6 | 0x4FA4, 0x4FA2, 0x4FA0, 0x4F9E, 0x4F9C, 0x4F9A | World column, world row, local column, local row, block, facing |
 | w7 | 0x4F98 | Previous map |
 | w8–w13 | 0x4F96..0x4F8C | Previous position, in the same order |
-| w14–15 | 0x4F80 | u32 counter (probably the game clock) |
-| w16–17 | 0x4F7C | u32 (unknown) |
-| w18–19 | 0x4F78 | u32 (unknown) |
-| w20–31 | 0x4EC8+4i / 0x4ECA+4i | 6 × (timer, flag) party effects. `0x4ECA` suppresses the push-back on maps 8/10/12 (levitate?). |
+| w14–15 | 0x4F80 | Game clock in turns: +1 per turn (0x7030), +60 per hour of rest. Every 10 turns (clock % 10 == 5) one living character loses stamina. |
+| w16–17 | 0x4F7C | Clock value at the last rest/fatigue update (0x6310). |
+| w18–19 | 0x4F78 | Accumulated awake time, in turns. Rest converts it in 240-turn (4-hour) units. |
+| w20–31 | 0x4EC8..0x4EDF | Party spell effects, 6 × (duration, power). They count down in 0x54D3; when a duration reaches 0 its power is cleared, except slot 0. Slot 0 `0x4EC8` = Direction (compass, +100×level), and `0x4ECA` is the on-water (raft) flag. Slot 1 `0x4ECC/CE` = Armorplate. Slot 2 `0x4ED0/D2` = Detect Secret. Slot 3 `0x4ED4/D6` = Enchanted Blade. Slot 4 `0x4ED8/DA` = Magic Screen. Slot 5 `0x4EDC` = Levitate (+5×level; protects from bit-12 traps). The spell-id switch is in WMEXE at 0x9374, and the names are messages 4000+spell id. |
 | w32 | 0x43CE | Party size; that many 0x1B0-byte character records follow the blob |
 
 NEWGAME start position: map 0, world (127,117), local (7,1), block 0, facing 0.
@@ -310,10 +371,15 @@ NEWGAME start position: map 0, world (127,117), local (7,1), block 0, facing 0.
 
 ## Remaining unknowns
 
-- Header 0x0E8–0x147 and 0x170–0x183. Both are zero in shipped data, and no
-  code use was found yet.
-- Blob u32s at 0x4F7C and 0x4F78; which party effect each 0x4EC8 slot is.
-- The exact stat bits of opcode 0x19.
-- Text for system message IDs below 10000.
-- True names for feature IDs 1, 2 and 5 (check against the MAZEDATA wall
-  graphics).
+- Lock states 1 and 2 (op 7) behave the same in movement. Any difference is in
+  the unlock paths (WDOPT 0x4F6D, WMAZE 0xCDA7), which haven't been traced.
+- Treasure trap mode values 1 and 2 (`[0x5024]`), and the trap screen 0x9021.
+- Op 8 w2 bit 10, op 0xC/0xD sound and `$`-answer handling, op 0x15 animation
+  parameters, and op 2 random distance. All are minor.
+- Labels for features 8, 0xC and 0xD come only from the old renderer.
+- Header 0x0E8–0x147 and 0x173–0x183 are never addressed directly; they could
+  still be reached through an index.
+- Character status value 2 (set by op 0x19 bit 13, cured by bit 5) isn't named.
+- No SAVEGAME.DBS was available, so the blob and the character records after it
+  haven't been checked against a real save. Nothing here has been checked in a
+  running game.

@@ -248,3 +248,30 @@ def load_messages(
         base_path / f"{prefix}.HDR",
         backend=backend,
     )
+
+
+def load_message_records(
+    gamedata_dir: str | Path,
+    prefix: str = "MSG",
+    tree_file: str = "MISC.HDR",
+    readable: bool = True,
+) -> Dict[int, str]:
+    """Return every individual message ID, one record each.
+
+    This mirrors WROOT 0x677 (``get_string(id, buf)``). It binary-searches the
+    MSG.HDR ranges (first_id, offset, count, bank), steps ``id - first_id``
+    length-prefixed records inside the 1 KB bank and Huffman-decodes that one
+    record. ``load_messages`` instead joins a whole range into one text, which
+    suits long story messages but hides short system strings. For example, the
+    trap names are separate IDs 5300..5315, and lock and door prompts are
+    IDs 2000+.
+    """
+    base_path = Path(gamedata_dir)
+    parser = MessageParser(base_path / tree_file)
+    parser._parse_hdr(base_path / f"{prefix}.HDR")
+    parser._decode_dbs_banks(base_path / f"{prefix}.DBS")
+    out: Dict[int, str] = {}
+    for msg_id, ptr in parser._build_id_record_ptrs().items():
+        text = parser._decode_record_at(ptr)
+        out[msg_id] = parser._normalize_readable_text(text) if readable else text
+    return out

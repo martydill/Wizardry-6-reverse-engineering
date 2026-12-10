@@ -48,21 +48,23 @@ OOB_OPEN_MAPS = (0x0A, 0x0C)
 WALL_NAMES = {0: "open", 1: "doorway", 2: "wall", 3: "door"}
 DIR_NAMES = {0: "+row", 1: "+col", 2: "-row", 3: "-col"}
 
-# Feature id -> (kind, label). Kind comes from the view code; labels are the
-# old renderer's guesses and are unverified (1/2 never share a cell with a
-# teleport event, so "stairs" is doubtful).
+# Feature id -> (kind, label). Kind comes from the view code. Labels are
+# backed by the events placed with each feature (see MAP_DECODING_2026-12.md):
+# 1/2 face the stair cell (the cell holding a teleport) across an open edge,
+# 4 carries the drink/stat event, 5 search + set-feature, 7 gate events,
+# A/B treasure + set-feature, E traps/teleports.
 FEATURES = {
-    0x1: ("wall", "stairs up?"),
-    0x2: ("wall", "stairs down?"),
+    0x1: ("wall", "stairs up"),
+    0x2: ("wall", "stairs down"),
     0x3: ("wall", "sconce"),
     0x4: ("wall", "fountain"),
-    0x5: ("wall", "secret button"),
+    0x5: ("wall", "button"),
     0x6: ("floor", "pressure plate"),
     0x7: ("wall", "portcullis"),
     0x8: ("wall", "shackles"),
     0x9: ("wall", "niche"),
-    0xA: ("wall", "niche (blue box)"),
-    0xB: ("wall", "niche (red box)"),
+    0xA: ("wall", "niche with box (blue)"),
+    0xB: ("wall", "niche with box (red)"),
     0xC: ("wall", "niche (bones)"),
     0xD: ("floor", "water"),
     0xE: ("floor", "floor pit"),
@@ -89,12 +91,42 @@ FEATURE_COLORS = {
 
 # What special bit A does on each map when entered (WMAZE 0x56D1 jump table).
 SPECIAL_A_EFFECT = {
-    0: "death fall", 2: "death fall", 3: "death fall", 4: "death fall",
-    6: "death fall", 11: "death fall",
-    1: "chute (block 10 -> block 4/5)",
-    8: "push back unless levitating", 10: "push back unless levitating",
-    12: "push back unless levitating",
+    0: "pit: death fall", 2: "pit: death fall", 3: "pit: death fall", 4: "pit: death fall",
+    6: "pit: death fall", 11: "pit: death fall",
+    1: "chute in block 10 (drops to block 4/5), death fall elsewhere",
+    8: "water: pushed back ('not on water') unless on the raft",
+    10: "water: pushed back ('not on water') unless on the raft",
+    12: "water: pushed back unless on the raft (none in blocks 9-11)",
 }
+# Special bit B blocks movement only on map 2: message 2022 "you are in rock".
+SPECIAL_B_EFFECT = {2: "solid rock: blocks movement ('you are in rock')"}
+
+TELEPORT_VARIANTS = {0: "", 1: "", 2: " [chute: 'A CHUTE' + fall]", 3: " [disabled]",
+                     4: " [stair sound]", 5: " [stair sound]", 6: " [stair sound]"}
+TRAP_TYPES = {0: "damage only", 1: "unconscious", 2: "stone", 3: "death", 4: "fall to death",
+              5: "lost"}
+CONDITIONS = ["silenced", "frightened", "asleep", "paralyzed", "blinded", "poisoned",
+              "diseased", "veggified", "nauseous", "cursed"]
+STAT_EFFECT_BITS = {0: "+stamina", 1: "+SP (all realms)", 2: "+HP", 3: "cure poison",
+                    4: "cure paralysis", 5: "cure status 2", 6: "cure minor conditions",
+                    8: "-stamina", 9: "-SP", 10: "-HP (can kill)", 11: "poison",
+                    12: "paralyze", 13: "status 2", 14: "sleep"}
+
+
+def _names():
+    try:
+        from scenario_names import get_names
+    except ImportError:
+        try:
+            from loaders.scenario_names import get_names
+        except ImportError:
+            return None
+    return get_names(str(DBS_PATH.parent))
+
+
+def _msg(mid: int) -> str:
+    n = _names()
+    return f'"{n.message(mid, 40)}"' if n and mid else f"msg {mid}"
 
 # opcode -> (name, glyph, color)
 OPCODES = {
@@ -167,24 +199,29 @@ class Event:
     def describe(self) -> str:
         w0, w1, w2, p = self.w0, self.w1, self.w2, self.param
         op = self.op
+        n = _names()
+        item = (lambda i: n.item(i)) if n else (lambda i: f"item {i}")
         if op == 0x01:
             b, r, c = unpack_target(w2)
-            extra = {2: " +fall dmg"}.get(w0, "")
-            return f"teleport -> map {p} blk{b} ({c},{r}){extra}"
+            dest = "special (map -1)" if p == 99 else f"map {p}"
+            return f"teleport -> {dest} blk{b} ({c},{r}){TELEPORT_VARIANTS.get(w0, f' [w0={w0}]')}"
         if op == 0x02:
             dirs = "".join(str(d) for d in range(4) if (w2 >> (8 + d)) & 1)
-            return f"spinner x{w2 & 0xFF} dist {p} dirs[{dirs}]{' cw' if w2 & 0x2000 else ''} msg {w0}"
+            return f"spinner x{w2 & 0xFF} dist {p} dirs[{dirs}]{' cw' if w2 & 0x2000 else ''}"
         if op == 0x03:
             face = f" face {DIR_NAMES[(w2 >> 12) & 3]}" if w2 & 0x4000 else ""
-            return f"treasure #{p} msg {w0}/{w1}{face}{' msg-only' if w2 & 0x100 else ''}"
+            loot = n.treasure_text(p) if n else f"treasure #{p}"
+            how = "container, loot via OPEN" if w2 & 0x100 else "loot on entry"
+            return f"treasure #{p} ({how}): {loot}; msg {_msg(w0)}{face}"
         if op == 0x04:
-            src = f"enc table {p}" if w2 & 8 else f"monster {p}"
-            return f"fixed combat: {src}"
+            if w2 & 8:
+                return f"fixed combat: encounter table {p}"
+            return f"fixed combat: {n.monster(p) if n else f'monster {p}'} (#{p})"
         if op == 0x05:
             face = f" face {DIR_NAMES[w2 & 3]}" if w2 & 4 else ""
-            return f"NPC {p}{face}"
+            return f"NPC {n.npc(p) if n else p} (#{p}){face}"
         if op == 0x06:
-            return f"has item {w0}? found->flag {w1} else flag {p}"
+            return f"has {item(w0)}? found->flag {w1} else flag {p}"
         if op == 0x07:
             parts = []
             for d in range(4):
@@ -195,13 +232,17 @@ class Event:
                     s += {1: "locked", 2: "locked", 3: "walk-thru"}.get(lock, "")
                     s += " secret" if hide == 2 else (f" hide{hide}" if hide else "")
                     parts.append(s)
-            key = f" key item {w1}" if w1 else ""
+            key = f" key {item(w1)}" if w1 else ""
             return f"lock {' '.join(parts)} diff {p & 0x1F}{key}"
         if op == 0x08:
-            return f"search spot msg {w0} flag {w2 & 0xFF}"
+            what = _msg(w0) if w0 > 0 else "notice check"
+            return f"search spot: {what}"
         if op == 0x09:
-            return (f"trap type {(w2 >> 8) & 0xF} lvl {(w2 >> 4) & 0xF} dmg {w2 & 0xF}"
-                    f" resist {w1} msg {w0}")
+            t = (w2 >> 8) & 0xF
+            kind = TRAP_TYPES.get(t) or (CONDITIONS[t - 6] if 6 <= t < 16 and t - 6 < len(CONDITIONS)
+                                         else f"type {t}")
+            extra = (" levitation protects" if w2 & 0x1000 else "") + (" no damage" if w2 & 0x8000 else "")
+            return f"trap {kind} lvl {(w2 >> 4) & 0xF} dmg {w2 & 0xF}{extra}"
         if op == 0x0A:
             b, r, c = unpack_target(w2)
             vals = ",".join(WALL_NAMES[(p >> (2 * d)) & 3] for d in range(4))
@@ -216,23 +257,24 @@ class Event:
             return f"typed answer msgs {w0}+{w2 & 0xFF} ok/fail flags {w1}/{p}"
         if op == 0x10:
             face = f" face {DIR_NAMES[(w2 >> 4) & 3]}" if w2 & 0x40 else ""
-            return f"message {w0}{face}"
+            return f"message {_msg(w0)}{face}"
         if op == 0x13:
-            return f"use item {w0}: clear f{w2 & 0xFF} set f{w2 >> 8}"
+            return f"use {item(w0)}: clear f{w2 & 0xFF} set f{w2 >> 8}"
         if op == 0x15:
             b, r, c = unpack_target(w2)
             act = "close" if w2 & 0x800 else "open"
             return f"gate {act} blk{b} ({c},{r}) edge {DIR_NAMES.get(w1 >> 8, w1 >> 8)}"
         if op == 0x16:
-            n = w2 & 0xFF
-            return f"random {p}/{n}: flag {w0} else flag {w1}"
+            return f"random {p}/{w2 & 0xFF}: flag {w0} else flag {w1}"
         if op == 0x17:
             b, r, c = unpack_target(w2)
-            return f"set feature blk{b} ({c},{r}) = {w0:X} facing {DIR_NAMES.get(p, p)}"
+            label = FEATURES.get(w0, ("", "none"))[1]
+            return f"set feature blk{b} ({c},{r}) = {w0:X} {label} facing {DIR_NAMES.get(p, p)}"
         if op == 0x18:
             return f"global flag {w0}? -> flag {w1} else flag {p}"
         if op == 0x19:
-            return f"stat effect dice {w1 >> 4}d{w1 & 0xF} msg {w0} face {DIR_NAMES.get(p, p)}"
+            fx = ", ".join(v for k, v in STAT_EFFECT_BITS.items() if w2 >> k & 1) or "nothing"
+            return f"drink: {fx}; dice {w1 >> 4}d{w1 & 0xF} face {DIR_NAMES.get(p, p)}"
         return f"w0={w0} w1=0x{w1:04X} w2=0x{w2:04X} p={p}"
 
 
@@ -524,7 +566,7 @@ def cell_info_lines(md: MapData, block, row, col):
     if md.special_a[i]:
         lines.append(f"special A: {SPECIAL_A_EFFECT.get(md.map_id, 'no movement effect')}")
     if md.special_b[i]:
-        lines.append("special B: " + ("blocks movement" if md.map_id == 2 else "ceiling marker (view only)"))
+        lines.append("special B: " + SPECIAL_B_EFFECT.get(md.map_id, "ceiling marker (view only)"))
     if md.lair[i]:
         lines.append("lair area (fixed encounter on entry)")
     t0, t1, pct = md.block_enc[block]
@@ -540,9 +582,12 @@ def map_summary_lines(md: MapData, data: bytes):
     if md.map_id in SPECIAL_A_EFFECT:
         lines.append(f"special A on this map: {SPECIAL_A_EFFECT[md.map_id]}")
     used_tables = sorted({t for b in md.used_blocks for t in md.block_enc[b][:2]})
+    n = _names()
+    mon = (lambda i: n.monster(i)) if n else str
+    lines.append("random encounters: 0.5% per step; row = rand%4, tier 0 <74%, 1 <92%, else 2")
     for t in used_tables:
-        rows = " | ".join(",".join(str(m) for m in row) for row in md.enc_tables[t])
-        lines.append(f"enc table {t} (rows of tier0,1,2 monster ids): {rows}")
+        rows = " | ".join("/".join(dict.fromkeys(mon(m) for m in row)) for row in md.enc_tables[t])
+        lines.append(f"enc table {t}: {rows}")
     return lines
 
 

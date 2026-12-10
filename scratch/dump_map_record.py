@@ -101,6 +101,19 @@ class MapRecord:
         return self.B[0x6C0 + block]
 
 
+def _describe(e) -> str:
+    """Named description from the renderer's decoder (item/monster/NPC/treasure/message names)."""
+    try:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "loaders"))
+        from render_map_walls_reconstructed import Event
+    except ImportError:
+        return ""
+    ev = Event(idx=e["idx"], op=e["op"], block=e["block"], row=e["row"], col=e["col"],
+               flag=e["flag"], param=e["param"], w0=e["w0"], w1=e["w1"], w2=e["w2"])
+    return ev.describe()
+
+
 def fmt_event(e) -> str:
     name = OPCODE_NAMES.get(e["op"], f"OP{e['op']:02X}")
     s = (f"  #{e['idx']:3d} blk{e['block']:2d} ({e['col']},{e['row']}) flag{e['flag']:3d} {name:16s}"
@@ -192,6 +205,9 @@ def main():
         if a.events:
             for e in r.events():
                 print(fmt_event(e))
+                desc = _describe(e)
+                if desc:
+                    print("        " + desc)
     blob = data[HDR + NMAPS * REC:]
     w = [u16(blob, i * 2) for i in range(min(33, len(blob) // 2))]
     if len(w) >= 7:

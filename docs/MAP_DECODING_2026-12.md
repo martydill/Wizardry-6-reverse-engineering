@@ -71,13 +71,56 @@ This came out of the work and helps when tracing events: 0–2 WINIT, 4 WBASE,
 0xC WPOPS, 0xD WMEXE, 0xF/0x15 WTREA, 0x10 WPCMK, 0x11/0x16 WPCVW, 0x12 WMNPC,
 0x13/0x14 WDOPT. The table is at WROOT image 0x1417.
 
+## Second pass: resolving the remaining gaps
+
+These findings are written into `file_format_docs/MAP_NEWGAME_DBS.md`. This is a
+summary of what was resolved and how.
+
+### Message parser bug: system strings were "missing"
+
+MSG.HDR entries are ranges `(first_id, offset, count, bank)`.
+`load_messages()` joins each range into a single text keyed by its first ID,
+so IDs inside a range looked absent. 2021 "locked" and 2022 "you are in rock",
+for example, seemed to be missing, and the trap names 5300–5315 came out as
+one long string. WROOT 0x677 reads exactly one record per ID. The new
+`bane.data.message_parser.load_message_records()` does the same and returns
+5161 IDs instead of 718. `load_messages()` is unchanged.
+
+### Linking IDs to SCENARIO.DBS
+
+`loaders/scenario_names.py` reads records through MASTER.HDR and DISK.HDR. It
+names items (type 1), monsters (type 4) and NPCs (type 5), and decodes
+treasure records (type 7, WTREA 0x951D). The renderer and the dump script now
+print names and message text.
+
+Treasure records aren't read through the usual `0x79E` call sites in a linear
+listing. WTREA lies above 64 KB in the repo frame, so its calls show up as
+`call 0x1079e`. Search for both forms when looking for record readers.
+
+### Resolved items
+
+| Gap | Result | Code |
+|---|---|---|
+| Feature 1/2 "stairs?" | Confirmed stairs. They face an open edge into the cell holding the teleport (203 of 205). Labels for 4, 5, 7, A, B and E are confirmed by the events placed with them. | data correlation; WMAZE 0x5610 |
+| Special A, maps 8/10/12 | Water, with 2053 "not on water". `[0x4ECA]` is the raft flag, set by an item with use code 5 on map 8. Map 12 blocks 9–11 never push back. | 0x56D1, 0x57E3, WDOPT 0x7DBE |
+| Special A, map 1 | Chute in block 10 only, to block 4 or 5; death fall elsewhere. | 0x5745 |
+| Special B, map 2 | Solid rock, 2022 "you are in rock". | 0x582A |
+| Encounter rate | `random(1000) >= 995` per step (0.5%). | 0x7187 |
+| Lair seed (0,0) | Skipped at map entry (`col+row <= 0`). | 0x4963 |
+| Op 1 variants | w0 2 = chute, 3 = no-op, 4–6 = stair sound; map 99 = −1. | 0xA22D, 0xA148 |
+| Op 3 bit 8 | Container: loot only via OPEN (0xD9B2). | 0xA2A2 |
+| Op 9 trap types | T = 4 death fall; 1–5 unconscious/stone/dies/–/lost; ≥ 6 condition T−6. Bit 12 = Levitate protects. Avoid check corrected (`random(54) > DEX − level` means hit). | 0xAD65 |
+| Op 0x19 | Fountain: 15 effect bits on HP, stamina, SP and conditions, plus a result message. | 0xC393, table at true 0xC894 |
+| Party effect slots | Direction, Armorplate, Detect Secret, Enchanted Blade, Magic Screen, Levitate; the slot-0 power word is the raft flag. | WMEXE 0x9374 spell switch |
+| Blob u32s | Game clock in turns; clock at the last rest check; accumulated awake time. | 0x6310, 0x7030 |
+| Character conditions | Byte k at `+0x122+k`, named by messages 5250+k. Poison strength at `+0x1A4`, status at `+0x1A1`. | trap and fountain code |
+| Header 0x170 | 3 start-up config bytes (WINIT 0x4A9A). 0xE8–0x147 is never addressed. | grep over all overlays |
+
 ## Suggested next steps
 
-1. Name feature IDs 1, 2 and 5 by matching view codes 5/6/0xE against the
-   MAZEDATA graphic indices.
-2. Finish opcode 0x19 (stat effects) and identify the six party-effect slots at
-   0x4EC8 (light, levitate, …). Then the blob is fully named.
-3. Find where system message IDs < 10000 (0x7E5 locked, 0x7E6, 0x805
-   push-back) are stored.
-4. Extend the renderer to overlay events, lairs and the special bits. The
-   dump script already decodes them all.
+1. Trace the unlock paths (WDOPT 0x4F6D, WMAZE 0xCDA7) to separate lock
+   states 1 and 2, and the treasure trap screen (WTREA 0x9021).
+2. Name character status value 2 and the other condition bytes against the
+   character viewer.
+3. Check the blob and character records against a real SAVEGAME.DBS, and spot-check
+   a few events (fountain, trap, chute) in DOSBox.
