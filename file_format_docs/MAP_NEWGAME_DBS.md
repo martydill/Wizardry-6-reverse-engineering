@@ -11,8 +11,12 @@ addresses each finding comes from.
 Reference tools:
 - `scratch/dump_map_record.py`: decodes every field, lists events
   (`--map N --events`) and runs data sanity checks (`--checks`).
-- `loaders/render_map_walls_reconstructed.py`: interactive wall and feature
-  renderer.
+- `loaders/render_map_walls_reconstructed.py`: interactive renderer built on
+  the same decoding. It draws walls (values 1 and 3 marked), features with their
+  facing, special bits A and B, flood-filled lair areas, event glyphs,
+  secret/locked edges from opcode 7, and the party start. Hover a cell for its
+  full decode, including event descriptions. `--screenshot out.png [--hover
+  block,row,col]` renders headless.
 
 Conventions:
 - All integers are little-endian.
