@@ -162,6 +162,8 @@ def resolve_world_cell(origins, wx, wy, prefer_block=None):
 
 
 def wall_mode_value(a_vals, b_vals, origins, map_id, block, row, col, mode):
+    # Modes match game facings: 0 = +row (plane A), 1 = +col (plane B),
+    # 2 = -row, 3 = -col. "south/east" below assumes row 0 is drawn at the top.
     # mode 0/1: local south/east.
     if mode == 0:
         return a_vals[block][row][col]
@@ -226,6 +228,11 @@ def draw_block_panel(screen, ox, oy, cell, boundaries, color, width):
 
 
 def block_enabled(origins, b):
+    # The game has no explicit "disabled block" rule (WMAZE 0x79FA just searches
+    # blocks by bounding box). Unused block slots simply have origin (0,0) and
+    # all-zero contents in the shipped data (verified by
+    # scratch/dump_map_record.py --checks), so skipping them is only a drawing
+    # convenience that keeps them from piling up at world (0,0).
     x, y = origins[b]
     return not (x == 0 and y == 0)
 
