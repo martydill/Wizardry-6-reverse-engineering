@@ -661,7 +661,6 @@ internal sealed partial class MainForm : Form
     private void SelectMap(int index, bool recenter = true)
     {
         _mapIndex = index;
-        _canvas.Viewer = null;
 
         _canvas.Party = _document?.Party;
         _canvas.SetMap(CurrentMap);
@@ -671,6 +670,7 @@ internal sealed partial class MainForm : Form
             _maze3D.ShowAt(CurrentMap, cell, facing);
         }
 
+        _canvas.Viewer = _maze3D != null && _maze3D.Map == CurrentMap ? (_maze3D.Cell, _maze3D.Facing) : ((CellLocation, int)?)null;
         _canvas.RefreshMap(recenter);
         _eventEditor.SetEvent(CurrentMap, -1);
         RefreshAll();
@@ -976,13 +976,14 @@ internal sealed partial class MainForm : Form
     private void ShowHelp()
     {
         const string text =
-            "Map drawing: row 0 is at the top, so +row (direction 0) points down (\"S\") and +col (direction 1) points right (\"E\").\r\n\r\n" +
+            "Map drawing: +row (direction 0) points up (\"N\") and +col (direction 1) points right (\"E\"), as in the game's 3D view. " +
+            "View > Row 0 at Top flips the map to the older, mirrored layout.\r\n\r\n" +
             "Walls: white = solid (2), green dashed = doorway (1), orange with a brown leaf = door (3). Dotted grey edges have no neighbouring block; " +
             "the game reads them as solid (open on maps 10 and 12). Each edge is stored once, in the cell on its -row/-col side.\r\n\r\n" +
             "Features: wall-mounted features are bars on the side they face; floor features are squares; ceiling holes are circles.\r\n" +
             "Special A: dark = pit, blue = water, grey = no effect on this map. Special B: purple hatching.\r\n" +
             "Lairs: red tint = cells the game's flood fill marks from the lair seeds (red circles).\r\n" +
-            "Events: letters in cells (T teleport, $ treasure, C combat, N NPC, D lock/secret, X trap, M message, ...). The party is the green arrow.\r\n\r\n" +
+            "Events: letters in cells (T teleport, $ treasure, C combat, N NPC, D lock/secret, X trap, M message, ...). The party is the green arrow; the 3D view (F3) is the magenta arrow.\r\n\r\n" +
             "Tools: S select, W wall, F feature, A special A, B special B, L lair seed, E event, P party. Keys 0-3 pick a wall value.\r\n" +
             "Left-drag paints, right-drag erases. Middle-drag pans; Ctrl+wheel zooms; arrow keys move the selection.\r\n\r\n" +
             "Saving writes the map records back in place, keeps every other byte of the file, regroups the event tables the way the game " +

@@ -131,4 +131,52 @@ public sealed class MazeViewTests
         Assert.That(f.Pixels[8], Is.EqualTo(2));
         Assert.That(f.Pixels[9], Is.EqualTo(0));
     }
+
+    [Test]
+    public void Build_RandomMapsAllMapNumbers_FinishesForEveryCellAndFacing()
+    {
+        var builder = new MazeViewBuilder();
+        var assets = new MazeAssets(OnePixelMazeData());
+        for (var m = 0; m < 16; m++)
+        {
+            var map = new MapRecord(m, TestData.RandomBytes(MapRecord.Size, 100 + m));
+            for (var cell = 0; cell < MapRecord.CellCount; cell += 7)
+            {
+                for (var facing = 0; facing < 4; facing++)
+                {
+                    var ops = builder.Build(map, cell / 64, (cell / 8) % 8, cell % 8, facing, cell & 1, m % 3);
+                    Assert.That(ops, Is.Not.Empty);
+                    assets.RenderScreen(ops);
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void DecodePicture_And_RenderScreen_SurviveCorruptInput()
+    {
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var raw = TestData.RandomBytes(64 + (seed * 37), seed);
+            Assert.DoesNotThrow(() => MazeAssets.DecodePicture(raw));
+        }
+
+        // Random tile sizes go up to 255x255 bytes, so keep the drawing part short.
+        for (var seed = 0; seed < 12; seed++)
+        {
+            var maze = TestData.RandomBytes(4000 + seed, seed);
+            maze[0] = (byte)(seed % 40);
+            maze[1] = 0;
+            maze[2] = (byte)(seed % 50);
+            maze[3] = 0;
+            var assets = new MazeAssets(maze);
+            var ops = new List<MazeDrawOp>();
+            for (var r = 0; r < 20; r++)
+            {
+                ops.Add(MazeDrawOp.Rec(r, r & 1, (r % 3) == 0 ? 0xFFFF : r / 2));
+            }
+
+            Assert.DoesNotThrow(() => assets.RenderScreen(ops));
+        }
+    }
 }

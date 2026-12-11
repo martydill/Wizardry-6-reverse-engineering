@@ -20,6 +20,8 @@ internal sealed class MazeAssets
     public const int ViewHeight = 112;
     private const int BytesPerRow = 40;
     private const int PlaneSize = 0x2000;
+    private const int MaxPictureFrames = 25;
+    private const int MaxPictureTiles = 160;
 
     /// <summary>Maze picture slots and the MON*.PIC file each holds (WINIT loads them once).</summary>
     public static readonly IReadOnlyDictionary<int, int> SlotPictures = new Dictionary<int, int>
@@ -317,16 +319,18 @@ internal sealed class MazeAssets
         }
 
         var headerLength = BitConverter.ToUInt16(d, 0);
-        var count = Math.Min(headerLength / 24, d.Length / 24);
+        // The game's frame table is always 25 records (0x258 bytes); a corrupt header must not
+        // make us decode thousands of frames.
+        var count = Math.Min(Math.Min(headerLength / 24, d.Length / 24), MaxPictureFrames);
         var frames = new PicFrame?[count];
         for (var f = 0; f < count; f++)
         {
             var o = f * 24;
             var offset = BitConverter.ToUInt16(d, o);
             int tw = d[o + 2], th = d[o + 3];
-            if (tw == 0 || th == 0)
+            if (tw == 0 || th == 0 || tw * th > MaxPictureTiles)
             {
-                continue;
+                continue; // empty, or more tiles than the 20-byte mask can describe
             }
 
             int w = tw * 8, h = th * 8;
