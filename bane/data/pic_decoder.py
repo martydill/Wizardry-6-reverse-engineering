@@ -9,10 +9,15 @@ Compression scheme (high-bit RLE):
   - Byte with bit 7 clear (< 0x80): Read next N literal bytes
   - Byte with bit 7 set (>= 0x80): Repeat next byte (-N) times (two's complement)
 
-After RLE decompression:
-  - First 2 bytes: header length as LE16 (typically 0x0258 = 600 bytes)
-  - Next header_len bytes: metadata
-  - Remaining bytes: sprite pixel data in tiled planar format
+After RLE decompression (see file_format_docs/MONSTER_PIC.md):
+  - Bytes 0..header_len-1: 24-byte frame records, starting at offset 0. The
+    first word is record 0's payload offset, which is also header_len
+    (0x0258 = 600 bytes = 25 records).
+  - The rest: sparse tiled planar pixel data for the frames.
+
+The game numbers frames from 1: frame N is record N-1. Use
+``decode_pic_records`` when frame numbers must match the game's;
+``decode_pic_frames`` drops empty records and renumbers what is left.
 """
 
 from __future__ import annotations
@@ -27,6 +32,9 @@ PIC_DATA_SIZE = 0x5800
 PIC_WIDTH = 256
 PIC_HEIGHT = 176
 PIC_FRAME_RECORD_SIZE = 24
+PIC_MAX_RECORDS = 25          # the game's frame table is 0x258 bytes
+PIC_MASK_BYTES = 20
+PIC_MAX_TILES = PIC_MASK_BYTES * 8  # the mask can describe at most 160 tiles
 
 
 @dataclass(frozen=True)
@@ -79,53 +87,88 @@ def _decode_rle(data: bytes) -> bytes:
     return bytes(out)
 
 
-def _iter_frame_entries(
+def _parse_frame_records(
     decompressed: bytes,
     header_size: int,
-) -> list[tuple[int, int, int, bytes]]:
-    """Parse the 0x258-byte header into frame entries.
+) -> list[tuple[int, int, int, bytes] | None]:
+    """Parse the frame table into one entry per record (None for an empty one).
 
-    Each entry is 24 bytes (12 words).
-    Word 0: Offset
-    Word 1: Dimensions (Low=Width, High=Height)
-    Words 2-11: Bitmask (20 bytes) indicating present tiles.
+    The list index is the record number, so record ``i`` is the game's frame
+    ``i + 1``. Each record is 24 bytes: word 0 = payload offset, word 1 =
+    dimensions (low byte = width in tiles, high byte = height in tiles), then
+    a 20-byte LSB-first tile presence mask. A record is empty when either
+    dimension is zero, or when it has more tiles than the mask can describe.
+    At most 25 records are read, as the game's table never has more.
     """
-    entries: list[tuple[int, int, int, bytes]] = []
-    record_count = header_size // PIC_FRAME_RECORD_SIZE
+    record_count = min(header_size // PIC_FRAME_RECORD_SIZE, PIC_MAX_RECORDS)
+    records: list[tuple[int, int, int, bytes] | None] = []
 
     for idx in range(record_count):
         start = idx * PIC_FRAME_RECORD_SIZE
         end = start + PIC_FRAME_RECORD_SIZE
         if end > len(decompressed):
             break
-        
-        # Read full record
-        record_data = decompressed[start:end]
-        words = struct.unpack("<2H", record_data[:4])
-        offset = words[0]
-        wh = words[1]
-        mask_bytes = record_data[4:] # 20 bytes
 
-        if offset == 0 and wh == 0:
-            continue
+        record_data = decompressed[start:end]
+        offset, wh = struct.unpack("<2H", record_data[:4])
+        mask_bytes = record_data[4:]  # 20 bytes
 
         width_tiles = wh & 0xFF
         height_tiles = (wh >> 8) & 0xFF
-        
-        if width_tiles == 0 or height_tiles == 0:
+        if (
+            width_tiles == 0
+            or height_tiles == 0
+            or width_tiles * height_tiles > PIC_MAX_TILES
+        ):
+            records.append(None)
             continue
 
-        entries.append((offset, width_tiles, height_tiles, mask_bytes))
+        records.append((offset, width_tiles, height_tiles, mask_bytes))
 
-    return entries
+    return records
 
 
-def decode_pic_frames(
-    data: bytes,
-    header_skip: int | None = None,
-    msb_first: bool = True,
-) -> list[Sprite]:
-    """Decode all frames in a .PIC file into Sprites."""
+def _iter_frame_entries(
+    decompressed: bytes,
+    header_size: int,
+) -> list[tuple[int, int, int, bytes]]:
+    """Non-empty frame records in table order (renumbered: see _parse_frame_records)."""
+    return [r for r in _parse_frame_records(decompressed, header_size) if r is not None]
+
+
+def _decode_frame(
+    decompressed: bytes,
+    offset: int,
+    width_tiles: int,
+    height_tiles: int,
+    mask_bytes: bytes,
+    msb_first: bool,
+) -> Sprite:
+    """Decode one frame record's sparse tiles into a Sprite.
+
+    Absent tiles are 0xFF (palette index 15, transparent). If the payload is
+    cut short, the tiles that are there are drawn and the rest stay absent.
+    """
+    total_tiles = width_tiles * height_tiles
+    full_data = bytearray(b"\xff" * (total_tiles * 32))
+    ptr = offset
+
+    # Tile indices are row-major; mask bit N (LSB-first) = tile N.
+    for tile_idx in range(total_tiles):
+        if not mask_bytes[tile_idx // 8] & (1 << (tile_idx % 8)):
+            continue
+        if ptr + 32 > len(decompressed):
+            break
+        full_data[tile_idx * 32:(tile_idx + 1) * 32] = decompressed[ptr:ptr + 32]
+        ptr += 32
+
+    decoder = EGADecoder(palette=list(TITLEPAG_PALETTE))
+    return decoder.decode_tiled_planar(
+        bytes(full_data), width_tiles * 8, height_tiles * 8, msb_first=msb_first
+    )
+
+
+def _decompress_with_header(data: bytes, header_skip: int | None) -> tuple[bytes, int]:
     decompressed = _decode_rle(data)
     if len(decompressed) < 2:
         raise ValueError(f"Decompressed data too short: {len(decompressed)} bytes")
@@ -133,58 +176,39 @@ def decode_pic_frames(
     header_size = struct.unpack("<H", decompressed[:2])[0] if header_skip is None else header_skip
     if len(decompressed) < header_size:
         raise ValueError(f"Decompressed data ({len(decompressed)} bytes) < header size ({header_size} bytes)")
+    return decompressed, header_size
 
-    entries = _iter_frame_entries(decompressed, header_size)
-    frames: list[Sprite] = []
 
-    for offset, width_tiles, height_tiles, mask_bytes in entries:
-        width = width_tiles * 8
-        height = height_tiles * 8
-        
-        # Calculate number of set bits to know payload size
-        set_bits = 0
-        for b in mask_bytes:
-            set_bits += b.bit_count()
-            
-        byte_len = set_bits * 32
-        
-        if offset + byte_len > len(decompressed):
-            continue
-            
-        payload = decompressed[offset:offset + byte_len]
-        
-        # Reconstruct full tiled planar data from sparse payload.
-        # Initialize absent tiles to 0xFF so they decode to palette index 15
-        # (cyan = transparent), matching the existing transparent_index=15 logic.
-        full_data = bytearray(b'\xff' * (width_tiles * height_tiles * 32))
-        payload_ptr = 0
-        
-        # Tile indices in the mask are row-major (bit 0=top-left, 1=top-right, 2=next-row-left, ...)
-        total_tiles = width_tiles * height_tiles
-        
-        for tile_idx in range(total_tiles):
-            # Check bit in mask
-            byte_pos = tile_idx // 8
-            bit_pos = tile_idx % 8
-            
-            is_set = False
-            if byte_pos < len(mask_bytes):
-                # Assuming LSB first: Bit 0 is first tile
-                if mask_bytes[byte_pos] & (1 << bit_pos):
-                    is_set = True
-            
-            if is_set:
-                if payload_ptr + 32 <= len(payload):
-                    full_data[tile_idx * 32 : (tile_idx + 1) * 32] = payload[payload_ptr : payload_ptr + 32]
-                    payload_ptr += 32
-        
-        # Tiles are stored row-major: tile 0=top-left, 1=top-right, 2=next-row-left, etc.
-        decoder = EGADecoder(palette=list(TITLEPAG_PALETTE))
-        sprite = decoder.decode_tiled_planar(bytes(full_data), width, height, msb_first=msb_first)
-        
-        frames.append(sprite)
+def decode_pic_records(
+    data: bytes,
+    header_skip: int | None = None,
+    msb_first: bool = True,
+) -> list[Sprite | None]:
+    """Decode a .PIC file into one entry per frame record (None = empty record).
 
-    return frames
+    Index ``i`` is the game's frame ``i + 1``.
+    """
+    decompressed, header_size = _decompress_with_header(data, header_skip)
+    return [
+        None if rec is None else _decode_frame(decompressed, *rec, msb_first=msb_first)
+        for rec in _parse_frame_records(decompressed, header_size)
+    ]
+
+
+def decode_pic_frames(
+    data: bytes,
+    header_skip: int | None = None,
+    msb_first: bool = True,
+) -> list[Sprite]:
+    """Decode the non-empty frames of a .PIC file, in table order.
+
+    Empty records are dropped, so list positions are not the game's frame
+    numbers when a file has gaps; use decode_pic_records for those.
+    """
+    return [
+        f for f in decode_pic_records(data, header_skip=header_skip, msb_first=msb_first)
+        if f is not None
+    ]
 
 
 def _transpose_packed_to_planar_OLD(data: bytes, header_size: int = 0x258) -> bytes:
@@ -249,6 +273,7 @@ def decode_pic_bytes(
     header_skip: int | None = None,
     plane_order: list[int] | None = None,
     frame_index: int = 0,
+    msb_first: bool = True,
 ) -> Sprite:
     """Decode a .PIC file into a Sprite.
 
@@ -259,9 +284,11 @@ def decode_pic_bytes(
         layout: Ignored (kept for compatibility).
         header_skip: If provided, override the header length from the file.
         plane_order: Ignored (kept for compatibility).
+        frame_index: 0-based index into the non-empty frames.
+        msb_first: Bit order of the tile planes (MSB = leftmost pixel).
     """
     # Try frame table decoding first (common for monster PICs)
-    frames = decode_pic_frames(data, header_skip=header_skip, msb_first=True)
+    frames = decode_pic_frames(data, header_skip=header_skip, msb_first=msb_first)
     if frames:
         if frame_index < 0 or frame_index >= len(frames):
             raise IndexError(f"Frame index {frame_index} out of range (0..{len(frames) - 1})")
@@ -299,7 +326,7 @@ def decode_pic_bytes(
 
     # Decode from tiled planar format (row-major tile order)
     decoder = EGADecoder(palette=list(TITLEPAG_PALETTE))
-    sprite = decoder.decode_tiled_planar(payload, width, height, msb_first=True)
+    sprite = decoder.decode_tiled_planar(payload, width, height, msb_first=msb_first)
 
     return sprite
 
@@ -312,6 +339,7 @@ def decode_pic_file(
     header_skip: int | None = None,
     plane_order: list[int] | None = None,
     frame_index: int = 0,
+    msb_first: bool = True,
 ) -> Sprite:
     """Load and decode a .PIC file from disk.
 
@@ -333,4 +361,5 @@ def decode_pic_file(
         header_skip=header_skip,
         plane_order=plane_order,
         frame_index=frame_index,
+        msb_first=msb_first,
     )
