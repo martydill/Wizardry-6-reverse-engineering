@@ -132,6 +132,8 @@ public sealed class MapRecordTests
     {
         var map = TestData.TwoBlockWorld().Maps[0];
         Assert.That(map.IsBlockLive(5), Is.False);
+        map.SetSpecialA(5, 1, 1, true);
+        Assert.That(map.IsBlockLive(5), Is.False);
         map.SetFeature(5, 0, 0, 3);
         Assert.That(map.IsBlockLive(5), Is.True);
     }

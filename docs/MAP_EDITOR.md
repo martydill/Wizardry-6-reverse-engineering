@@ -16,7 +16,7 @@ the code addresses behind each field are in
 |---|---|---|
 | `NEWGAME.DBS` | size 0xC2C0 | header (flags, NPC states, paths, config), 16 maps, party blob |
 | `SAVEGAME.DBS` | 0xC2C0 + n × 0x1B0 | same; the trailing character records are kept unchanged |
-| `SCENARIO.DBS` | name, or size ≥ 0x154E8 | the scenario's pristine copy of the 16 maps at 0x9408 |
+| `SCENARIO.DBS` | name, or size ≥ 0x154E8 | the scenario's pristine copy of the 16 maps: chunk A records (DISK.HDR type 2, 0x542 bytes each) at 0x9408 and chunk B records (type 3, 0x6CC each) at 0xE828 |
 
 Name lookups are optional. When the opened file's folder (or one chosen with
 *File > Load Names From Game Folder*) holds `SCENARIO.DBS`, `MASTER.HDR` and
@@ -64,6 +64,11 @@ seeds at map entry (WMAZE 0x4651), and the party start arrow.
   Lair seed `L`, Event `E`, Party `P`. Keys `0`–`3` choose a wall value.
 - Left-drag paints, right-drag erases. With the Wall and Feature tools, the side
   nearest the mouse is the one edited, and a wall-mounted feature faces that side.
+- Blocks that lie close together in the world are drawn as one group with their
+  true relative positions. Groups that are far apart (map 0 has the castle near
+  world column 120 and a second area near column 10) are packed side by side,
+  each captioned with its world origin. *View > True World Positions* draws every
+  block at its real world position instead.
 - Middle-drag pans, `Ctrl`+wheel zooms, `Ctrl+0` fits the map, arrow keys move the
   selected cell (crossing into neighbouring blocks).
 - Row 0 is drawn at the top, so direction 0 (+row) points down and is labelled
@@ -86,11 +91,10 @@ seeds at map entry (WMAZE 0x4651), and the party start arrow.
   block (order inside a block is preserved, because the game runs entries for a
   cell in table order) and the per-block first-entry index at chunk B +0x6C0
   matching. A table that already satisfies this is left byte-for-byte unchanged
-  (empty slots between entries are tolerated), so an unmodified file saves
-  identically. Only when an edit breaks the grouping are the entries regrouped,
-  with empty slots zeroed and moved to the end. The format doc's checks found
-  the index consistent on every shipped map; the grouping of the shipped tables
-  has not been checked here because no game data was available.
+  (empty slots between entries are tolerated, and an empty map keeps a first
+  index of 0), so an unmodified file saves identically. Only when an edit breaks
+  the grouping are the entries regrouped, with empty slots zeroed and moved to
+  the end. Every shipped table is already grouped.
 - The first save over an existing file keeps the original as `<name>.bak`. The
   file is written to a temporary file first and then moved into place.
 - Saving warns when live blocks overlap.
@@ -110,6 +114,21 @@ app against the net48 reference assemblies so it can run under Mono (with Xvfb
 for screenshots). `scratch/make_synthetic_newgame.py` writes an invented
 `NEWGAME.DBS` (plus, with `--names`, small name files) for smoke tests without
 game data.
+
+## Tested against the shipped game files
+
+`scratch/map_editor_check/realdata/` is a console harness that runs the format
+code over a game folder (`dotnet run -- <gamefolder> <outfolder>`). On the
+shipped files:
+
+- `NEWGAME.DBS` and `SCENARIO.DBS` both load and save back byte-identical.
+- The 16 maps in `SCENARIO.DBS` equal the 16 maps in `NEWGAME.DBS`.
+- Every event table already has the grouped layout; Validate reports nothing.
+- The decoded events (1491 in all; maps 14 and 15 are empty) and each cell's
+  walls, features and specials match `scratch/dump_map_record.py`.
+- Live block counts match the format doc (map 10 has 4, maps 11 and 13 have 6).
+  Unused blocks in maps 11 and 13 have stray special A/B bits, so specials do
+  not make a block live.
 
 ## Limits
 

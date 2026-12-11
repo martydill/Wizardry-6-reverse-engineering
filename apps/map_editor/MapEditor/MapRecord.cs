@@ -225,7 +225,7 @@ internal sealed class MapRecord
         return ResolveWorld(worldCol, worldRow, cell.Block);
     }
 
-    /// <summary>True when the block has walls, features, specials, events or a non-zero origin.</summary>
+    /// <summary>True when the block has walls, features, events or a non-zero origin.</summary>
     public bool IsBlockLive(int block)
     {
         if (GetOriginColumn(block) != 0 || GetOriginRow(block) != 0)
@@ -242,8 +242,8 @@ internal sealed class MapRecord
         {
             for (var col = 0; col < BlockSize; col++)
             {
-                if (GetWallA(block, row, col) != 0 || GetWallB(block, row, col) != 0 || GetFeature(block, row, col) != 0
-                    || GetSpecialA(block, row, col) || GetSpecialB(block, row, col))
+                // Special bits alone do not count: the shipped unused blocks of maps 11 and 13 hold stray ones.
+                if (GetWallA(block, row, col) != 0 || GetWallB(block, row, col) != 0 || GetFeature(block, row, col) != 0)
                 {
                     return true;
                 }
@@ -482,6 +482,14 @@ internal sealed class MapRecord
         for (var block = 0; block < BlockCount; block++)
         {
             var expected = firsts.TryGetValue(block, out var first) ? first : NoFirstEvent;
+
+            // Unused map slots (14 and 15 in the shipped files) leave the whole index at zero; with no
+            // entries at all there is nothing for the game to run, so that is left alone.
+            if (firsts.Count == 0 && GetFirstEventIndex(block) == 0)
+            {
+                continue;
+            }
+
             if (GetFirstEventIndex(block) != expected)
             {
                 problem = $"Block {block} first-entry index is {GetFirstEventIndex(block)}, expected {expected}.";

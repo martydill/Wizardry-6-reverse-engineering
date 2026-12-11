@@ -42,8 +42,12 @@ Offset   Size          Contents
 
 `record_base(map) = 0x019E + map × 0x0C0E`. NEWGAME.DBS is 0xC2C0 bytes (n = 0).
 
-SCENARIO.DBS 0x9408–0x154E7 holds maps 0–15 again, byte-identical to these
-records: it is the scenario's pristine copy.
+SCENARIO.DBS holds maps 0–15 again as the scenario's pristine copy, with the
+same bytes as the NEWGAME records but split into two record types (DISK.HDR
+bases, MASTER.HDR sizes): type 2 is chunk A (0x542 bytes, 16 records from
+0x9408) and type 3 is chunk B (0x6CC bytes, 16 records from 0xE828), ending at
+0x154E7. Map m's chunk A is at 0x9408 + m × 0x542 and its chunk B at
+0xE828 + m × 0x6CC; the whole 0xC0E record is not stored contiguously there.
 
 ---
 

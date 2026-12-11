@@ -10,7 +10,10 @@ internal enum MapFileKind
     /// <summary>NEWGAME.DBS or SAVEGAME.DBS: header, 16 maps, party blob, then character records.</summary>
     World,
 
-    /// <summary>SCENARIO.DBS: the scenario's pristine copy of the 16 maps at 0x9408.</summary>
+    /// <summary>
+    /// SCENARIO.DBS: the scenario's pristine copy of the 16 maps, stored as two record types
+    /// (DISK.HDR type 2 = chunk A, 0x542 bytes each, at 0x9408; type 3 = chunk B, 0x6CC bytes each, at 0xE828).
+    /// </summary>
     Scenario,
 }
 
@@ -26,8 +29,9 @@ internal sealed class MapDocument
     public const int PartyStateOffset = WorldMapsOffset + (MapCount * MapRecord.Size);
     public const int WorldFileSize = PartyStateOffset + PartyState.Size;
     public const int CharacterRecordSize = 0x1B0;
-    public const int ScenarioMapsOffset = 0x9408;
-    public const int ScenarioMinimumSize = ScenarioMapsOffset + (MapCount * MapRecord.Size);
+    public const int ScenarioChunkAOffset = 0x9408;
+    public const int ScenarioChunkBOffset = ScenarioChunkAOffset + (MapCount * MapRecord.ChunkASize);
+    public const int ScenarioMinimumSize = ScenarioChunkBOffset + (MapCount * MapRecord.ChunkBSize);
 
     private readonly byte[] _bytes;
     private readonly MapRecord[] _maps;
@@ -38,11 +42,10 @@ internal sealed class MapDocument
         Kind = kind;
         FilePath = path;
         _maps = new MapRecord[MapCount];
-        var mapsOffset = MapsOffset;
         for (var i = 0; i < MapCount; i++)
         {
             var record = new byte[MapRecord.Size];
-            Array.Copy(bytes, mapsOffset + (i * MapRecord.Size), record, 0, MapRecord.Size);
+            CopyRecord(bytes, i, record, toRecord: true);
             _maps[i] = new MapRecord(i, record);
         }
 
@@ -65,7 +68,29 @@ internal sealed class MapDocument
 
     public int Length => _bytes.Length;
 
-    public int MapsOffset => Kind == MapFileKind.World ? WorldMapsOffset : ScenarioMapsOffset;
+    /// <summary>File offset of a map's chunk A (the first 0x542 bytes of the record).</summary>
+    public int ChunkAOffset(int map) => Kind == MapFileKind.World
+        ? WorldMapsOffset + (map * MapRecord.Size)
+        : ScenarioChunkAOffset + (map * MapRecord.ChunkASize);
+
+    /// <summary>File offset of a map's chunk B (the event table). In NEWGAME/SAVEGAME it follows chunk A.</summary>
+    public int ChunkBOffset(int map) => Kind == MapFileKind.World
+        ? WorldMapsOffset + (map * MapRecord.Size) + MapRecord.ChunkASize
+        : ScenarioChunkBOffset + (map * MapRecord.ChunkBSize);
+
+    private void CopyRecord(byte[] file, int map, byte[] record, bool toRecord)
+    {
+        if (toRecord)
+        {
+            Array.Copy(file, ChunkAOffset(map), record, 0, MapRecord.ChunkASize);
+            Array.Copy(file, ChunkBOffset(map), record, MapRecord.ChunkASize, MapRecord.ChunkBSize);
+        }
+        else
+        {
+            Array.Copy(record, 0, file, ChunkAOffset(map), MapRecord.ChunkASize);
+            Array.Copy(record, MapRecord.ChunkASize, file, ChunkBOffset(map), MapRecord.ChunkBSize);
+        }
+    }
 
     /// <summary>Number of character records stored after the party blob (SAVEGAME.DBS).</summary>
     public int TrailingCharacterRecords => Kind == MapFileKind.World ? (_bytes.Length - WorldFileSize) / CharacterRecordSize : 0;
@@ -134,7 +159,7 @@ internal sealed class MapDocument
         var output = (byte[])_bytes.Clone();
         for (var i = 0; i < MapCount; i++)
         {
-            Array.Copy(_maps[i].Data, 0, output, MapsOffset + (i * MapRecord.Size), MapRecord.Size);
+            CopyRecord(output, i, _maps[i].Data, toRecord: false);
         }
 
         return output;
@@ -151,7 +176,7 @@ internal sealed class MapDocument
         Array.Copy(snapshot, _bytes, _bytes.Length);
         for (var i = 0; i < MapCount; i++)
         {
-            Array.Copy(snapshot, MapsOffset + (i * MapRecord.Size), _maps[i].Data, 0, MapRecord.Size);
+            CopyRecord(snapshot, i, _maps[i].Data, toRecord: true);
         }
     }
 

@@ -103,6 +103,30 @@ public sealed class MapDocumentTests
     }
 
     [Test]
+    public void ScenarioDocument_StoresChunkAAndChunkBAsSeparateRecordTypes()
+    {
+        var bytes = new byte[MapDocument.ScenarioMinimumSize];
+        bytes[0x9408 + (3 * 0x542) + MapRecord.OriginRowOffset] = 7;
+        bytes[0xE828 + (3 * 0x6CC) + 0x360] = 0x10; // map 3, event 0 opcode
+        var document = MapDocument.FromBytes(bytes, MapFileKind.Scenario);
+
+        Assert.That(document.Maps[3].GetOriginRow(0), Is.EqualTo(7));
+        Assert.That(document.Maps[3].GetEvent(0).Opcode, Is.EqualTo(0x10));
+
+        document.Maps[3].GetEvent(0).W0 = 0x1234;
+        var saved = document.CurrentBytes();
+        Assert.That(saved[0xE828 + (3 * 0x6CC)], Is.EqualTo(0x34));
+        Assert.That(saved[0xE828 + (3 * 0x6CC) + 1], Is.EqualTo(0x12));
+    }
+
+    [Test]
+    public void ToBytes_LeavesAllZeroMapSlotsUnchanged()
+    {
+        var document = MapDocument.CreateBlankWorld();
+        Assert.That(document.ToBytes().All(b => b == 0), Is.True);
+    }
+
+    [Test]
     public void Restore_PutsSnapshotBack_IntoExistingViews()
     {
         var document = TestData.TwoBlockWorld();

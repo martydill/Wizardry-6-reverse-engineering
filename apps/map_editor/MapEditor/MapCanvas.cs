@@ -42,6 +42,15 @@ internal sealed class MapCanvas : Control
 {
     private const int WorldMargin = 1;
 
+    /// <summary>Blocks closer than this many cells are drawn in the same group.</summary>
+    private const int ClusterGap = 4;
+
+    /// <summary>Cells between groups in the compact layout.</summary>
+    private const int ClusterSpacing = 3;
+
+    /// <summary>Compact layout wraps to a new row of groups past this width, in cells.</summary>
+    private const int CompactWrapWidth = 56;
+
     private static readonly Color Background = Color.FromArgb(24, 26, 32);
     private static readonly Color CellColor = Color.FromArgb(48, 52, 62);
     private static readonly Color UnusedCellColor = Color.FromArgb(36, 34, 40);
@@ -51,7 +60,7 @@ internal sealed class MapCanvas : Control
 
     private readonly HashSet<(int Block, int Row, int Col, int Dir)> _strokeEdges = new HashSet<(int, int, int, int)>();
     private readonly HashSet<CellLocation> _strokeCells = new HashSet<CellLocation>();
-    private Rectangle _worldBounds = new Rectangle(0, 0, 8, 8);
+    private MapLayout _layout = MapLayout.Empty;
     private bool _mouseDown;
     private MouseButtons _strokeButton;
     private bool[] _lair = new bool[MapRecord.CellCount];
@@ -108,6 +117,12 @@ internal sealed class MapCanvas : Control
 
     public bool ShowUnusedBlocks { get; set; }
 
+    /// <summary>
+    /// Draws every block at its true world position. When false, groups of
+    /// neighbouring blocks that are far apart in the world are packed side by side.
+    /// </summary>
+    public bool TrueWorldLayout { get; set; }
+
     public CellLocation? SelectedCell { get; private set; }
 
     public int SelectedEdge { get; private set; } = -1;
@@ -131,15 +146,11 @@ internal sealed class MapCanvas : Control
         if (Map != null)
         {
             _lair = Map.ComputeLairCells();
-            var newBounds = ComputeWorldBounds();
-            if (recenter || newBounds != _worldBounds)
+            _layout = ComputeLayout();
+            if (recenter)
             {
-                _worldBounds = newBounds;
-                if (recenter)
-                {
-                    _scroll = Point.Empty;
-                    FitToWindow();
-                }
+                _scroll = Point.Empty;
+                FitToWindow();
             }
         }
 
@@ -178,12 +189,12 @@ internal sealed class MapCanvas : Control
     /// <summary>Chooses a cell size that shows the whole map, within a readable range.</summary>
     public void FitToWindow()
     {
-        if (Width <= 0 || Height <= 0 || _worldBounds.Width <= 0 || _worldBounds.Height <= 0)
+        if (Width <= 0 || Height <= 0 || _layout.Size.Width <= 0 || _layout.Size.Height <= 0)
         {
             return;
         }
 
-        var fit = Math.Min(Width / _worldBounds.Width, Height / _worldBounds.Height);
+        var fit = Math.Min(Width / _layout.Size.Width, Height / _layout.Size.Height);
         CellSize = Math.Max(14, Math.Min(48, fit));
         ClampScroll();
         Invalidate();
@@ -207,24 +218,81 @@ internal sealed class MapCanvas : Control
 
     // ------------------------------------------------------------------ geometry
 
-    private Rectangle ComputeWorldBounds()
+    /// <summary>
+    /// Places each visible block in layout cells. Blocks whose 8x8 squares come within
+    /// <see cref="ClusterGap"/> cells of each other form a group that keeps its world
+    /// shape; in the compact layout groups are then packed left to right.
+    /// </summary>
+    private MapLayout ComputeLayout()
     {
-        if (Map == null)
-        {
-            return new Rectangle(0, 0, 8, 8);
-        }
-
+        var map = Map;
         var blocks = VisibleBlocks().ToList();
-        if (blocks.Count == 0)
+        if (map == null || blocks.Count == 0)
         {
-            return new Rectangle(0, 0, 8, 8);
+            return MapLayout.Empty;
         }
 
-        var minCol = blocks.Min(b => (int)Map.GetOriginColumn(b));
-        var minRow = blocks.Min(b => (int)Map.GetOriginRow(b));
-        var maxCol = blocks.Max(b => Map.GetOriginColumn(b) + 8);
-        var maxRow = blocks.Max(b => Map.GetOriginRow(b) + 8);
-        return new Rectangle(minCol - WorldMargin, minRow - WorldMargin, maxCol - minCol + (2 * WorldMargin), maxRow - minRow + (2 * WorldMargin));
+        Rectangle WorldRect(int b) => new Rectangle(map.GetOriginColumn(b), map.GetOriginRow(b), 8, 8);
+
+        var groups = new List<List<int>>();
+        if (TrueWorldLayout)
+        {
+            groups.Add(blocks);
+        }
+        else
+        {
+            var parent = blocks.ToDictionary(b => b, b => b);
+            int Find(int b) => parent[b] == b ? b : parent[b] = Find(parent[b]);
+            foreach (var a in blocks)
+            {
+                var grown = Rectangle.Inflate(WorldRect(a), ClusterGap, ClusterGap);
+                foreach (var b in blocks)
+                {
+                    if (a < b && grown.IntersectsWith(WorldRect(b)))
+                    {
+                        parent[Find(a)] = Find(b);
+                    }
+                }
+            }
+
+            groups = blocks.GroupBy(Find).Select(grp => grp.ToList())
+                .OrderBy(grp => grp.Min(b => map.IsBlockLive(b) ? 0 : 1))
+                .ThenBy(grp => grp.Min())
+                .ToList();
+        }
+
+        var positions = new Dictionary<int, Point>();
+        var labels = new List<(Point At, string Text)>();
+        int x = WorldMargin, y = WorldMargin, rowHeight = 0, width = 0;
+        foreach (var group in groups)
+        {
+            var minCol = group.Min(b => WorldRect(b).Left);
+            var minRow = group.Min(b => WorldRect(b).Top);
+            var groupWidth = group.Max(b => WorldRect(b).Right) - minCol;
+            var groupHeight = group.Max(b => WorldRect(b).Bottom) - minRow;
+            if (x > WorldMargin && x + groupWidth > CompactWrapWidth)
+            {
+                x = WorldMargin;
+                y += rowHeight + ClusterSpacing;
+                rowHeight = 0;
+            }
+
+            foreach (var b in group)
+            {
+                positions[b] = new Point(x + WorldRect(b).Left - minCol, y + WorldRect(b).Top - minRow);
+            }
+
+            if (groups.Count > 1)
+            {
+                labels.Add((new Point(x, y + groupHeight), $"world col {minCol}, row {minRow}"));
+            }
+
+            width = Math.Max(width, x + groupWidth);
+            rowHeight = Math.Max(rowHeight, groupHeight + (groups.Count > 1 ? 1 : 0));
+            x += groupWidth + ClusterSpacing;
+        }
+
+        return new MapLayout(positions, labels, new Size(width + WorldMargin, y + rowHeight + WorldMargin));
     }
 
     private IEnumerable<int> VisibleBlocks()
@@ -243,7 +311,7 @@ internal sealed class MapCanvas : Control
         }
     }
 
-    private Size ContentSize => new Size(_worldBounds.Width * CellSize, _worldBounds.Height * CellSize);
+    private Size ContentSize => new Size(_layout.Size.Width * CellSize, _layout.Size.Height * CellSize);
 
     private void ClampScroll()
     {
@@ -264,16 +332,17 @@ internal sealed class MapCanvas : Control
         }
     }
 
-    private Point WorldToScreen(int worldCol, int worldRow)
+    private Point BlockTopLeft(int block)
     {
         var offset = Offset;
-        return new Point(offset.X + ((worldCol - _worldBounds.X) * CellSize), offset.Y + ((worldRow - _worldBounds.Y) * CellSize));
+        var cell = _layout.Positions.TryGetValue(block, out var p) ? p : new Point(-1000, -1000);
+        return new Point(offset.X + (cell.X * CellSize), offset.Y + (cell.Y * CellSize));
     }
 
     private Rectangle CellRectangle(CellLocation cell)
     {
-        var p = WorldToScreen(Map!.GetOriginColumn(cell.Block) + cell.Col, Map.GetOriginRow(cell.Block) + cell.Row);
-        return new Rectangle(p.X, p.Y, CellSize, CellSize);
+        var p = BlockTopLeft(cell.Block);
+        return new Rectangle(p.X + (cell.Col * CellSize), p.Y + (cell.Row * CellSize), CellSize, CellSize);
     }
 
     public MapHit? HitTest(Point point)
@@ -284,19 +353,33 @@ internal sealed class MapCanvas : Control
         }
 
         var offset = Offset;
-        var fx = ((point.X - offset.X) / (float)CellSize) + _worldBounds.X;
-        var fy = ((point.Y - offset.Y) / (float)CellSize) + _worldBounds.Y;
-        var worldCol = (int)Math.Floor(fx);
-        var worldRow = (int)Math.Floor(fy);
-        var cell = ResolveVisible(worldCol, worldRow);
+        var fx = (point.X - offset.X) / (float)CellSize;
+        var fy = (point.Y - offset.Y) / (float)CellSize;
+        CellLocation? cell = null;
+        var cx = 0f;
+        var cy = 0f;
+
+        // Live blocks win where blocks overlap (only possible in the true world layout).
+        foreach (var block in _layout.Positions.Keys.OrderBy(b => Map.IsBlockLive(b) ? 0 : 1).ThenBy(b => b))
+        {
+            var p = _layout.Positions[block];
+            var lx = fx - p.X;
+            var ly = fy - p.Y;
+            if (lx >= 0 && ly >= 0 && lx < 8 && ly < 8)
+            {
+                cell = new CellLocation(block, (int)ly, (int)lx);
+                cx = lx - (int)lx;
+                cy = ly - (int)ly;
+                break;
+            }
+        }
+
         if (cell == null)
         {
             return null;
         }
 
-        var dx = fx - worldCol;
-        var dy = fy - worldRow;
-        var distances = new[] { 1 - dy, 1 - dx, dy, dx };
+        var distances = new[] { 1 - cy, 1 - cx, cy, cx };
         var nearest = 0;
         for (var d = 1; d < 4; d++)
         {
@@ -307,17 +390,6 @@ internal sealed class MapCanvas : Control
         }
 
         return new MapHit(cell.Value, distances[nearest] < 0.28f ? nearest : -1);
-    }
-
-    private CellLocation? ResolveVisible(int worldCol, int worldRow)
-    {
-        var live = Map!.ResolveWorld(worldCol, worldRow, 0, liveBlocksOnly: true);
-        if (live != null || !ShowUnusedBlocks)
-        {
-            return live;
-        }
-
-        return Map.ResolveWorld(worldCol, worldRow);
     }
 
     // ------------------------------------------------------------------ painting
@@ -365,6 +437,7 @@ internal sealed class MapCanvas : Control
             DrawBlockOutline(g, block);
         }
 
+        DrawGroupLabels(g);
         DrawParty(g);
         DrawSelection(g);
         g.SmoothingMode = SmoothingMode.Default;
@@ -594,7 +667,7 @@ internal sealed class MapCanvas : Control
     private void DrawBlockOutline(Graphics g, int block)
     {
         var map = Map!;
-        var topLeft = WorldToScreen(map.GetOriginColumn(block), map.GetOriginRow(block));
+        var topLeft = BlockTopLeft(block);
         var rect = new Rectangle(topLeft.X, topLeft.Y, CellSize * 8, CellSize * 8);
         var live = map.IsBlockLive(block);
         using (var pen = new Pen(live ? Color.FromArgb(90, 140, 200, 255) : Color.FromArgb(90, 200, 120, 120), 1) { DashStyle = DashStyle.Dash })
@@ -609,6 +682,24 @@ internal sealed class MapCanvas : Control
             using (var font = new Font(FontFamily.GenericSansSerif, Math.Max(7f, CellSize * 0.3f), GraphicsUnit.Pixel))
             {
                 g.DrawString(label, font, brush, rect.X + 2, rect.Y + 1);
+            }
+        }
+    }
+
+    private void DrawGroupLabels(Graphics g)
+    {
+        if (_layout.Labels.Count == 0)
+        {
+            return;
+        }
+
+        var offset = Offset;
+        using (var brush = new SolidBrush(Color.FromArgb(180, 200, 200, 140)))
+        using (var font = new Font(FontFamily.GenericSansSerif, Math.Max(9f, CellSize * 0.4f), GraphicsUnit.Pixel))
+        {
+            foreach (var (at, text) in _layout.Labels)
+            {
+                g.DrawString(text, font, brush, offset.X + (at.X * CellSize), offset.Y + (at.Y * CellSize) + 2);
             }
         }
     }
@@ -950,4 +1041,23 @@ internal sealed class MapCanvas : Control
             }
         }
     }
+}
+
+/// <summary>Where each visible block is drawn, in cells, plus group captions.</summary>
+internal sealed class MapLayout
+{
+    public static readonly MapLayout Empty = new MapLayout(new Dictionary<int, Point>(), new List<(Point, string)>(), new Size(8, 8));
+
+    public MapLayout(Dictionary<int, Point> positions, List<(Point At, string Text)> labels, Size size)
+    {
+        Positions = positions;
+        Labels = labels;
+        Size = size;
+    }
+
+    public Dictionary<int, Point> Positions { get; }
+
+    public List<(Point At, string Text)> Labels { get; }
+
+    public Size Size { get; }
 }

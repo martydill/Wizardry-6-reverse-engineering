@@ -192,6 +192,13 @@ internal sealed partial class MainForm : Form
         view.DropDownItems.Add(LayerToggle("&Events", () => _canvas.ShowEvents, v => _canvas.ShowEvents = v));
         view.DropDownItems.Add(LayerToggle("&Block Labels", () => _canvas.ShowBlockLabels, v => _canvas.ShowBlockLabels = v));
         view.DropDownItems.Add(LayerToggle("&Unused Blocks", () => _canvas.ShowUnusedBlocks, v => _canvas.ShowUnusedBlocks = v));
+        var trueLayout = new ToolStripMenuItem("&True World Positions") { CheckOnClick = true };
+        trueLayout.CheckedChanged += (_, __) =>
+        {
+            _canvas.TrueWorldLayout = trueLayout.Checked;
+            _canvas.RefreshMap(true);
+        };
+        view.DropDownItems.Add(trueLayout);
 
         var tools = new ToolStripMenuItem("&Tools");
         tools.DropDownItems.Add(new ToolStripMenuItem("&Validate", null, (_, __) => ShowValidation(), Keys.F7));
