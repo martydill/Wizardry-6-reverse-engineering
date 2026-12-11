@@ -785,10 +785,13 @@ internal readonly struct EdgeLocation
 
 internal static class Directions
 {
-    /// <summary>0 = +row, 1 = +col, 2 = -row, 3 = -col. Compass names assume row 0 is drawn at the top.</summary>
-    private static readonly string[] Names = { "+row (S)", "+col (E)", "-row (N)", "-col (W)" };
+    /// <summary>
+    /// 0 = +row, 1 = +col, 2 = -row, 3 = -col. The game turns right from +row to +col, so with +col as east
+    /// +row is north (the map canvas draws +row upward by default, matching the 3D view).
+    /// </summary>
+    private static readonly string[] Names = { "+row (N)", "+col (E)", "-row (S)", "-col (W)" };
 
-    private static readonly string[] Short = { "S", "E", "N", "W" };
+    private static readonly string[] Short = { "N", "E", "S", "W" };
 
     public static string Name(int direction) => Names[direction & 3];
 

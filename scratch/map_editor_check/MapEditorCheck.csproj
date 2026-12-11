@@ -10,7 +10,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../apps/map_editor/MapEditor/*.cs" Exclude="../../apps/map_editor/MapEditor/MainForm*.cs;../../apps/map_editor/MapEditor/Program.cs;../../apps/map_editor/MapEditor/MapCanvas.cs;../../apps/map_editor/MapEditor/*Panel.cs;../../apps/map_editor/MapEditor/*Dialog.cs;../../apps/map_editor/MapEditor/UiHelpers.cs" />
+    <Compile Include="../../apps/map_editor/MapEditor/*.cs" Exclude="../../apps/map_editor/MapEditor/MainForm*.cs;../../apps/map_editor/MapEditor/Program.cs;../../apps/map_editor/MapEditor/MapCanvas.cs;../../apps/map_editor/MapEditor/*Panel.cs;../../apps/map_editor/MapEditor/*Dialog.cs;../../apps/map_editor/MapEditor/UiHelpers.cs;../../apps/map_editor/MapEditor/Maze3DForm.cs" />
     <Compile Include="../../apps/map_editor/MapEditor.Tests/*.cs" />
   </ItemGroup>
   <ItemGroup>

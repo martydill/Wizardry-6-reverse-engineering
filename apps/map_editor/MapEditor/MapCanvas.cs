@@ -91,6 +91,15 @@ internal sealed class MapCanvas : Control
 
     public PartyState? Party { get; set; }
 
+    /// <summary>
+    /// Draw +row upward (row 0 of each block at the bottom). This matches the game's own geometry: turning
+    /// right from facing +row gives +col. Off = the older layout with row 0 at the top (a mirror image).
+    /// </summary>
+    public bool RowsUp { get; set; } = true;
+
+    /// <summary>Position and facing of the 3D view window, drawn as a magenta arrow (null = no 3D view).</summary>
+    public (CellLocation Cell, int Facing)? Viewer { get; set; }
+
     public INameLookup Names { get; set; } = NullNameLookup.Instance;
 
     public EditTool Tool { get; set; } = EditTool.Select;
@@ -277,9 +286,11 @@ internal sealed class MapCanvas : Control
                 rowHeight = 0;
             }
 
+            var maxRow = group.Max(b => WorldRect(b).Bottom);
             foreach (var b in group)
             {
-                positions[b] = new Point(x + WorldRect(b).Left - minCol, y + WorldRect(b).Top - minRow);
+                var top = RowsUp ? maxRow - WorldRect(b).Bottom : WorldRect(b).Top - minRow;
+                positions[b] = new Point(x + WorldRect(b).Left - minCol, y + top);
             }
 
             if (groups.Count > 1)
@@ -342,7 +353,15 @@ internal sealed class MapCanvas : Control
     private Rectangle CellRectangle(CellLocation cell)
     {
         var p = BlockTopLeft(cell.Block);
-        return new Rectangle(p.X + (cell.Col * CellSize), p.Y + (cell.Row * CellSize), CellSize, CellSize);
+        var row = RowsUp ? 7 - cell.Row : cell.Row;
+        return new Rectangle(p.X + (cell.Col * CellSize), p.Y + (row * CellSize), CellSize, CellSize);
+    }
+
+    /// <summary>The screen side (0 bottom, 1 right, 2 top, 3 left) a direction is drawn on; its own inverse.</summary>
+    private int ScreenSide(int direction)
+    {
+        direction &= 3;
+        return RowsUp && (direction & 1) == 0 ? direction ^ 2 : direction;
     }
 
     public MapHit? HitTest(Point point)
@@ -367,7 +386,7 @@ internal sealed class MapCanvas : Control
             var ly = fy - p.Y;
             if (lx >= 0 && ly >= 0 && lx < 8 && ly < 8)
             {
-                cell = new CellLocation(block, (int)ly, (int)lx);
+                cell = new CellLocation(block, RowsUp ? 7 - (int)ly : (int)ly, (int)lx);
                 cx = lx - (int)lx;
                 cy = ly - (int)ly;
                 break;
@@ -389,7 +408,7 @@ internal sealed class MapCanvas : Control
             }
         }
 
-        return new MapHit(cell.Value, distances[nearest] < 0.28f ? nearest : -1);
+        return new MapHit(cell.Value, distances[nearest] < 0.28f ? ScreenSide(nearest) : -1);
     }
 
     // ------------------------------------------------------------------ painting
@@ -439,6 +458,7 @@ internal sealed class MapCanvas : Control
 
         DrawGroupLabels(g);
         DrawParty(g);
+        DrawViewer(g);
         DrawSelection(g);
         g.SmoothingMode = SmoothingMode.Default;
     }
@@ -537,7 +557,7 @@ internal sealed class MapCanvas : Control
             {
                 var thickness = Math.Max(3, CellSize / 5);
                 Rectangle bar;
-                switch (facing)
+                switch (ScreenSide(facing))
                 {
                     case 0: bar = new Rectangle(rect.X + 3, rect.Bottom - thickness - 1, rect.Width - 6, thickness); break;
                     case 1: bar = new Rectangle(rect.Right - thickness - 1, rect.Y + 3, thickness, rect.Height - 6); break;
@@ -623,7 +643,7 @@ internal sealed class MapCanvas : Control
         }
 
         Point a, b;
-        switch (direction)
+        switch (ScreenSide(direction))
         {
             case 0: a = new Point(rect.Left, rect.Bottom); b = new Point(rect.Right, rect.Bottom); break;
             case 1: a = new Point(rect.Right, rect.Top); b = new Point(rect.Right, rect.Bottom); break;
@@ -711,13 +731,26 @@ internal sealed class MapCanvas : Control
             return;
         }
 
-        var rect = CellRectangle(new CellLocation(Party.Block, Party.LocalRow, Party.LocalColumn));
+        DrawArrow(g, new CellLocation(Party.Block, Party.LocalRow, Party.LocalColumn), Party.Facing, Color.FromArgb(230, 60, 220, 90));
+    }
+
+    private void DrawViewer(Graphics g)
+    {
+        if (Viewer != null && Map != null)
+        {
+            DrawArrow(g, Viewer.Value.Cell, Viewer.Value.Facing, Color.FromArgb(240, 255, 60, 255));
+        }
+    }
+
+    private void DrawArrow(Graphics g, CellLocation cell, int facing, Color color)
+    {
+        var rect = CellRectangle(cell);
         var c = new PointF(rect.X + (rect.Width / 2f), rect.Y + (rect.Height / 2f));
         var r = CellSize * 0.38f;
-        var angle = new[] { 90.0, 0.0, 270.0, 180.0 }[Party.Facing & 3] * Math.PI / 180.0;
+        var angle = new[] { 90.0, 0.0, 270.0, 180.0 }[ScreenSide(facing)] * Math.PI / 180.0;
         PointF P(double a, float radius) => new PointF(c.X + (float)(Math.Cos(a) * radius), c.Y + (float)(Math.Sin(a) * radius));
         var triangle = new[] { P(angle, r), P(angle + 2.4, r * 0.8f), P(angle - 2.4, r * 0.8f) };
-        using (var brush = new SolidBrush(Color.FromArgb(230, 60, 220, 90)))
+        using (var brush = new SolidBrush(color))
         using (var pen = new Pen(Color.Black, 1))
         {
             g.FillPolygon(brush, triangle);
@@ -756,11 +789,11 @@ internal sealed class MapCanvas : Control
         }
     }
 
-    private static void HighlightEdge(Graphics g, Rectangle rect, int direction, Color color)
+    private void HighlightEdge(Graphics g, Rectangle rect, int direction, Color color)
     {
         using (var pen = new Pen(color, 4))
         {
-            switch (direction)
+            switch (ScreenSide(direction))
             {
                 case 0: g.DrawLine(pen, rect.Left, rect.Bottom, rect.Right, rect.Bottom); break;
                 case 1: g.DrawLine(pen, rect.Right, rect.Top, rect.Right, rect.Bottom); break;
@@ -906,6 +939,8 @@ internal sealed class MapCanvas : Control
             case Keys.Left: direction = 3; break;
             default: return;
         }
+
+        direction = ScreenSide(direction);
 
         var next = Map.Step(SelectedCell.Value, direction);
         if (next != null)

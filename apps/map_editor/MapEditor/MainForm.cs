@@ -26,6 +26,9 @@ internal sealed partial class MainForm : Form
 
     private MapDocument? _document;
     private GameText? _gameText;
+    private Maze3DForm? _maze3D;
+    private MazeAssets? _mazeAssets;
+    private string? _mazeAssetsFolder;
     private int _mapIndex;
     private bool _dirty;
     private bool _updatingMapList;
@@ -199,6 +202,16 @@ internal sealed partial class MainForm : Form
             _canvas.RefreshMap(true);
         };
         view.DropDownItems.Add(trueLayout);
+        var rowZeroTop = new ToolStripMenuItem("Row 0 at Top (&Mirrored)") { CheckOnClick = true };
+        rowZeroTop.CheckedChanged += (_, __) =>
+        {
+            _canvas.RowsUp = !rowZeroTop.Checked;
+            _canvas.RefreshMap(true);
+        };
+        view.DropDownItems.Add(rowZeroTop);
+        view.DropDownItems.Add(new ToolStripSeparator());
+        view.DropDownItems.Add(new ToolStripMenuItem("&3D View...", null, (_, __) => Open3DView(), Keys.F3));
+        view.DropDownItems.Add(new ToolStripMenuItem("Move 3D View to &Selected Cell", null, (_, __) => Move3DViewToSelection(), Keys.Shift | Keys.F3));
 
         var tools = new ToolStripMenuItem("&Tools");
         tools.DropDownItems.Add(new ToolStripMenuItem("&Validate", null, (_, __) => ShowValidation(), Keys.F7));
@@ -642,13 +655,22 @@ internal sealed partial class MainForm : Form
         RefreshPanels();
         UpdateTitle();
         RefreshMapList();
+        _maze3D?.SetMap(CurrentMap);
     }
 
     private void SelectMap(int index, bool recenter = true)
     {
         _mapIndex = index;
+        _canvas.Viewer = null;
+
         _canvas.Party = _document?.Party;
         _canvas.SetMap(CurrentMap);
+        if (_maze3D != null && CurrentMap != null && _maze3D.Map != CurrentMap)
+        {
+            var (cell, facing) = Start3DPosition();
+            _maze3D.ShowAt(CurrentMap, cell, facing);
+        }
+
         _canvas.RefreshMap(recenter);
         _eventEditor.SetEvent(CurrentMap, -1);
         RefreshAll();
@@ -659,7 +681,136 @@ internal sealed partial class MainForm : Form
         RefreshMapList();
         RefreshPanels();
         UpdateTitle();
+        _maze3D?.SetMap(CurrentMap);
         _canvas.Invalidate();
+    }
+
+    // ------------------------------------------------------------------ 3D view
+
+    private void Open3DView()
+    {
+        if (CurrentMap == null)
+        {
+            return;
+        }
+
+        if (_maze3D != null)
+        {
+            _maze3D.Activate();
+            return;
+        }
+
+        var assets = LoadMazeAssets();
+        if (assets == null)
+        {
+            return;
+        }
+
+        _maze3D = new Maze3DForm(assets) { Owner = this, StartPosition = FormStartPosition.Manual };
+        _maze3D.Location = new Point(Right - _maze3D.Width - 40, Top + 80);
+        _maze3D.ViewerMoved += (_, __) =>
+        {
+            if (_maze3D != null && _maze3D.Map == CurrentMap)
+            {
+                _canvas.Viewer = (_maze3D.Cell, _maze3D.Facing);
+                _canvas.EnsureVisible(_maze3D.Cell);
+                _canvas.Invalidate();
+            }
+        };
+        _maze3D.FormClosed += (_, __) =>
+        {
+            _maze3D = null;
+            _canvas.Viewer = null;
+            _canvas.Invalidate();
+        };
+        var (cell, facing) = Start3DPosition();
+        _maze3D.ShowAt(CurrentMap, cell, facing);
+        _maze3D.Show();
+    }
+
+    private void Move3DViewToSelection()
+    {
+        if (_maze3D == null)
+        {
+            Open3DView();
+            return;
+        }
+
+        if (CurrentMap != null && _canvas.SelectedCell != null)
+        {
+            _maze3D.ShowAt(CurrentMap, _canvas.SelectedCell.Value, _maze3D.Facing);
+        }
+    }
+
+    /// <summary>Selected cell, else the party if it is on this map, else the first used block.</summary>
+    private (CellLocation Cell, int Facing) Start3DPosition()
+    {
+        var map = CurrentMap!;
+        var party = _document?.Party;
+        var partyHere = party != null && party.CurrentMap == map.MapIndex && party.Block < MapRecord.BlockCount && party.LocalRow < 8 && party.LocalColumn < 8;
+        var facing = partyHere ? party!.Facing & 3 : 0;
+        if (_canvas.SelectedCell != null)
+        {
+            return (_canvas.SelectedCell.Value, facing);
+        }
+
+        if (partyHere)
+        {
+            return (new CellLocation(party!.Block, party.LocalRow, party.LocalColumn), facing);
+        }
+
+        for (var b = 0; b < MapRecord.BlockCount; b++)
+        {
+            if (map.BlockHasContent(b))
+            {
+                return (new CellLocation(b, 0, 0), 0);
+            }
+        }
+
+        return (new CellLocation(0, 0, 0), 0);
+    }
+
+    /// <summary>MAZEDATA.EGA and the maze pictures, from the game folder (asks for it when the open file is not in one).</summary>
+    private MazeAssets? LoadMazeAssets()
+    {
+        var candidates = new[] { _gameText?.Folder, _document?.FilePath != null ? Path.GetDirectoryName(Path.GetFullPath(_document.FilePath)) : null, _mazeAssetsFolder };
+        var folder = candidates.FirstOrDefault(f => !string.IsNullOrEmpty(f) && GameText.FindFile(f!, "MAZEDATA.EGA") != null);
+        if (folder == null)
+        {
+            using (var dialog = new FolderBrowserDialog { Description = "Choose the Wizardry 6 game folder (MAZEDATA.EGA, MON01.PIC, MON02.PIC, SCENARIO.DBS)" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    return null;
+                }
+
+                folder = dialog.SelectedPath;
+            }
+
+            if (GameText.FindFile(folder, "MAZEDATA.EGA") == null)
+            {
+                MessageBox.Show(this, "MAZEDATA.EGA was not found in that folder.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return null;
+            }
+        }
+
+        if (_mazeAssets != null && _mazeAssetsFolder == folder)
+        {
+            return _mazeAssets;
+        }
+
+        try
+        {
+            var text = _gameText != null && _gameText.Folder == folder ? _gameText : GameText.Load(folder!);
+            _mazeAssets = MazeAssets.Load(folder!, text);
+            _mazeAssetsFolder = folder;
+            return _mazeAssets;
+        }
+        catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, ex.Message, "Could not load the maze graphics", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return null;
+        }
     }
 
     private void RefreshMapList()

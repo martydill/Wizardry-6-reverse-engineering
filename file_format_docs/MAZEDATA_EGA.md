@@ -23,7 +23,7 @@ Offset              Size            Contents
 0x0000              2               N  = tile count (LE16 = 153)
 0x0002              2               N2 = display-list record count (LE16 = 366)
 0x0004              N × 5           Tile descriptor table (765 bytes)
-0x0301              N2 × 5          Display-list table (1830 bytes)
+0x0301              N2 × 5          Display records (1830 bytes)
 0x0A27              variable        Sequential planar pixel data
 ```
 
@@ -43,7 +43,7 @@ One 5-byte descriptor per tile, starting at offset `0x0004`:
 Byte  Field       Description
 ----  -----       -----------
 0–1   seg         LE16 segment value
-2     b2          Byte sub-offset within segment (values: 0, 4, 8, or 12)
+2     b2          Byte offset of row 0 within the segment (values: 0, 4, 8, or 12)
 3     w_units     Width in 8-pixel units (pixel width = w_units × 8)
 4     height      Height in pixels
 ```
@@ -63,26 +63,38 @@ tile_bytes = 4 × w_units × height
 
 Tiles where `w_units == 0` or `height == 0` are empty/placeholder entries.
 
-## Section 2: Display-List Table (N2 × 5 bytes)
+## Section 2: Display Records (N2 × 5 bytes)
 
-Each record describes one draw call for compositing tiles into the dungeon view.
-Each 5-byte entry consists of a **4-byte record** followed by a **1-byte zero separator**:
+Each record is one placement of a tile on the **320×200 screen** (not the
+maze window: the 176×112 maze window is at x 72, y 32). The game's view
+routine (WMAZE 0x903B, see `docs/MAZE_RENDERER.md`) only ever names record
+numbers; EGA.DRV does the drawing. Records 346–365 are the status icons above
+the maze window.
 
 ```
-Byte  Field           Description
-----  -----           -----------
-0     b0              Record type / control byte
-1     tile_id         1-indexed tile ID (tile_id - 1 = index into descriptor table)
-2     x_bytes         X position in byte units (multiply by 8 for pixels)
-3     y_pixels        Y position in pixels
-4     (zero)          Group separator (always 0x00)
+Byte  Field   Description
+----  -----   -----------
+0     tile    0-based index into the tile descriptor table
+1     x       signed byte: screen column in bytes (8 pixels)
+2     y       screen row in pixels
+3     skip    tile bytes to skip at the left of each row (clipping)
+4     count   bytes to draw per row (0 = nothing)
 ```
 
-Groups of consecutive records (separated by zero bytes) form composite sprites —
-multiple tiles drawn together make up one complete wall face at a given depth.
+The tile is drawn for its full height. **Unmirrored** (EGA.DRV 0x0B93 called
+with placement 0xFFFF): destination byte `(x + skip) + y·40`, source column
+`b2 + skip` of each tile row, `count` bytes per plane per row.
 
-The display-list table is not used by the tile decoder; it is used by the dungeon
-renderer to know which tiles to draw and where.
+**Mirrored** (placement = another record number): the tile comes from this
+record, but `x`, `y`, `skip` and `count` come from the placement record. The
+source starts at column `b2 + w − 1 − skip` and walks left, and every byte is
+bit-reversed, so the tile appears flipped left-to-right. The game uses this to
+draw the same wall on even and odd squares (the "parity" mirroring that makes
+the floor and walls appear to move as the party walks).
+
+The draw mode is 0 = copy the four planes, non-zero = OR into all four
+planes. (Earlier versions of this document described these records as
+"4-byte records with a zero separator and a 1-based tile id"; that was wrong.)
 
 ## Section 3: Pixel Data — Sequential Planar EGA
 

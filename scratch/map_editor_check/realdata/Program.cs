@@ -9,6 +9,45 @@ internal static class Program
     private static int Main(string[] args)
     {
         var folder = args[0];
+        if (args.Length > 2 && args[1] == "--messages")
+        {
+            using var w = new StreamWriter(args[2]);
+            foreach (var kv in GameText.Load(folder).Messages.OrderBy(k => k.Key))
+            {
+                w.WriteLine($"{kv.Key}\t{kv.Value.Replace("\n", "|")}");
+            }
+
+            return 0;
+        }
+
+        if (args.Length > 7 && args[1] == "--render")
+        {
+            // --render OUT.ppm MAP BLOCK ROW COL FACING [ANIM]: the maze window as the C# renderer draws it
+            var doc = MapDocument.Load(GameText.FindFile(folder, "NEWGAME.DBS")!);
+            var assets = MazeAssets.Load(folder);
+            var builder = new MazeViewBuilder();
+            assets.Configure(builder);
+            var n = args.Skip(3).Select(int.Parse).ToArray();
+            var view = MazeAssets.Viewport(assets.RenderScreen(builder.Build(doc.Maps[n[0]], n[1], n[2], n[3], n[4], n.Length > 5 ? n[5] : 0)));
+            using var f = File.Create(args[2]);
+            var header = System.Text.Encoding.ASCII.GetBytes($"P6 {MazeAssets.ViewWidth} {MazeAssets.ViewHeight} 255\n");
+            f.Write(header, 0, header.Length);
+            foreach (var c in view)
+            {
+                var rgb = MazeAssets.Palette[c];
+                f.WriteByte((byte)(rgb >> 16));
+                f.WriteByte((byte)(rgb >> 8));
+                f.WriteByte((byte)rgb);
+            }
+
+            return 0;
+        }
+
+        if (args.Length > 2 && args[1] == "--view-oracle")
+        {
+            return ViewOracle(folder, args[2]);
+        }
+
         var failures = 0;
         var text = GameText.Load(folder);
         Console.WriteLine($"names: scenario={text.HasScenario} messages={text.MessageCount} monsters={text.RecordCount(4)} items={text.RecordCount(1)}");
@@ -71,5 +110,38 @@ internal static class Program
         }
 
         return failures;
+    }
+
+    /// <summary>Compares the C# maze-view port with draw lists recorded from the game's own routine (scratch/render_ref/gen_oracle.py).</summary>
+    private static int ViewOracle(string folder, string oraclePath)
+    {
+        var doc = MapDocument.Load(GameText.FindFile(folder, "NEWGAME.DBS")!);
+        var text = GameText.Load(folder);
+        var builder = new MazeViewBuilder();
+        foreach (var kv in MazeAssets.SlotPictures)
+        {
+            builder.SetSlotMetadata(kv.Key, text.Record(8, kv.Value));
+        }
+
+        int total = 0, bad = 0;
+        foreach (var line in File.ReadLines(oraclePath))
+        {
+            var parts = line.Split(" | ");
+            var k = parts[0].Split(' ').Select(int.Parse).ToArray();
+            var expected = parts.Length > 1 ? parts[1] : string.Empty;
+            var ops = builder.Build(doc.Maps[k[0]], k[1], k[2], k[3], k[4], k[5]);
+            var actual = string.Join(";", ops.Select(o => o.ToString()));
+            total++;
+            if (actual != expected)
+            {
+                if (bad++ < 8)
+                {
+                    Console.WriteLine($"MISMATCH {parts[0]}\n  game: {expected}\n  port: {actual}");
+                }
+            }
+        }
+
+        Console.WriteLine($"view oracle: {total - bad}/{total} identical");
+        return bad == 0 ? 0 : 1;
     }
 }

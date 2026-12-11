@@ -37,8 +37,7 @@ the next 0x1000 bytes are loaded and processing continues until `0x00` is seen.
 ```
 Offset         Size            Contents
 ------         ----            --------
-0x0000         2               header_len as LE16 (always 0x0258 = 600)
-0x0002         header_len-2    frame records (fills remainder of header)
+0x0000         header_len      frame records, 24 bytes each, starting at offset 0
 header_len     variable        sparse tile payload (pixel data for all frames)
 ```
 
@@ -46,6 +45,13 @@ header_len     variable        sparse tile payload (pixel data for all frames)
 
 `header_len` is read from the first 2 bytes as a little-endian uint16.
 The canonical value is **0x0258 (600 bytes)** = 25 frame record slots × 24 bytes each.
+
+The frame records start at offset **0**, not 2: the first two bytes are
+frame 0's `offset` word, and since frame 0's pixels start right after the
+table, that word equals `header_len`. Reading the records from offset 2
+misaligns every frame. The game refers to frames by **1-based** number
+(frame byte 1 = record 0), as in the maze view's sprite lists
+(`docs/MAZE_RENDERER.md`). The mask has 20 bytes, so at most 160 tiles per frame.
 
 Records where both the offset word and dimension word are zero are skipped (empty slots).
 Records where either `width_tiles` or `height_tiles` is zero are also skipped.

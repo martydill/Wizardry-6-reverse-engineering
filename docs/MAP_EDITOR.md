@@ -71,8 +71,12 @@ seeds at map entry (WMAZE 0x4651), and the party start arrow.
   block at its real world position instead.
 - Middle-drag pans, `Ctrl`+wheel zooms, `Ctrl+0` fits the map, arrow keys move the
   selected cell (crossing into neighbouring blocks).
-- Row 0 is drawn at the top, so direction 0 (+row) points down and is labelled
-  "S"; direction 1 (+col) points right ("E"). The game itself never names them.
+- +row is drawn upward (row 0 of a block at the bottom), so direction 0 (+row)
+  points up and is labelled "N", and direction 1 (+col) points right ("E"). This
+  is the game's own geometry: the game turns right from +row to +col, and the
+  3D view (below) shows the same layout as the map. *View > Row 0 at Top
+  (Mirrored)* restores the older layout, which is a mirror image of what the
+  party sees. The game itself never names the directions.
 - *Edit*: undo/redo (whole-document snapshots, 200 deep), copy and paste the
   cells of a block, clear a map.
 - *File*: import or export a single map record (`.w6map`, 0xC0E bytes, or a
@@ -81,6 +85,27 @@ seeds at map entry (WMAZE 0x4651), and the party start arrow.
 - *Tools > Validate* (`F7`) lists overlapping live blocks, events in unplaced
   blocks or invalid cells, unknown opcodes, secret doors not on solid walls,
   a party position that does not match its block, and similar problems.
+
+## 3D view
+
+*View > 3D View* (`F3`) opens a first-person view of the current map, drawn the
+way the game draws it: a port of the game's own view routine (WMAZE 0x903B) using
+the real wall pieces from `MAZEDATA.EGA` and the sconce, fountain and portcullis
+pictures from `MON01.PIC` and `MON02.PIC`. The graphics are loaded from the folder
+of the open file, or from the folder of *Load Names From Game Folder*; if neither
+has `MAZEDATA.EGA` the editor asks for the game folder.
+
+- It starts at the selected cell, otherwise at the party if it is on this map.
+- Arrow keys or `W` `A` `S` `D` walk and turn, `Q` and `E` step sideways. Walls
+  (value 2) block; `G` toggles walking through walls. `P` pauses the two-frame
+  animation (water floors, sconces).
+- A magenta arrow on the map shows where the view is.
+  *View > Move 3D View to Selected Cell* (`Shift+F3`) jumps there.
+- Edits on the map show up in the view at once.
+
+How the renderer works, and how it was checked against the running game (the same
+draw calls for every cell and facing of every map, and identical pixels in DOSBox
+screenshots), is in `docs/MAZE_RENDERER.md`.
 
 ## Save behaviour
 
@@ -130,11 +155,20 @@ shipped files:
   Unused blocks in maps 11 and 13 have stray special A/B bits, so specials do
   not make a block live.
 
+Also there: `--view-oracle FILE` compares the 3D view's draw lists with ones
+recorded from the game's own code (`scratch/render_ref/gen_oracle.py`), and
+`--render OUT.ppm MAP BLOCK ROW COL FACING [ANIM]` writes one view as an image.
+All 43,008 views (maps 0–13, every cell, four facings) match.
+
 ## Limits
 
-- Nothing has been checked in a running game yet. The layout follows the format
-  doc and keeps shipped data byte-identical on a no-op save, but edited maps
-  should be tried in DOSBox.
+- Edited maps have not been tried in the running game yet. The layout follows
+  the format doc and keeps shipped data byte-identical on a no-op save, but
+  edited maps should be tried in DOSBox. (The 3D view was checked against the
+  game; see `docs/MAZE_RENDERER.md`.)
+- The 3D view does not run events (spinners, teleports, stairs) and draws the
+  spell status icons above the window in their "off" state; it only draws the
+  176x112 maze window.
 - The order in which the game walks a block's event group was inferred from the
   first-entry index and the shipped data, not traced instruction by instruction.
   The editor always keeps groups contiguous for that reason.
