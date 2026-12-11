@@ -53,8 +53,11 @@ misaligns every frame. The game refers to frames by **1-based** number
 (frame byte 1 = record 0), as in the maze view's sprite lists
 (`docs/MAZE_RENDERER.md`). The mask has 20 bytes, so at most 160 tiles per frame.
 
-Records where both the offset word and dimension word are zero are skipped (empty slots).
-Records where either `width_tiles` or `height_tiles` is zero are also skipped.
+Records where either `width_tiles` or `height_tiles` is zero are empty (both words
+are zero in unused slots). A record with more than 160 tiles cannot be described by
+the mask and is treated as empty too. Empty records still count when numbering
+frames: a decoder that drops them and renumbers the rest no longer matches the
+game's frame numbers.
 
 ### 24-byte Frame Record
 
@@ -155,14 +158,21 @@ Index 15: Cyan → transparent
 `bane/data/pic_decoder.py`:
 
 - `_decode_rle(data)` — decompresses the raw file bytes
-- `_iter_frame_entries(decompressed, header_size)` — parses the 600-byte frame table
-- `decode_pic_frames(data)` — full pipeline: decompress → parse header → decode all frames
+- `_parse_frame_records(decompressed, header_size)` — parses the 600-byte frame table, one entry per record (`None` = empty)
+- `decode_pic_records(data)` — full pipeline; index `i` is the game's frame `i + 1`, `None` for empty records
+- `decode_pic_frames(data)` — the same, with empty records dropped (positions are not game frame numbers)
+
+A payload cut short by the end of the data keeps the tiles that are present; the rest
+stay transparent.
 
 ```python
 decompressed = _decode_rle(raw_bytes)
 header_size = struct.unpack("<H", decompressed[:2])[0]  # = 0x0258
 
-for offset, width_tiles, height_tiles, mask in _iter_frame_entries(decompressed, header_size):
+for record in _parse_frame_records(decompressed, header_size):
+    if record is None:
+        continue  # empty record; still counts as a frame number
+    offset, width_tiles, height_tiles, mask = record
     width, height = width_tiles * 8, height_tiles * 8
     set_bits = sum(b.bit_count() for b in mask)
     payload = decompressed[offset : offset + set_bits * 32]
@@ -187,4 +197,6 @@ python -m loaders.pic_viewer .\gamedata\MON11.PIC
 ```
 
 Keys: `Left`/`Right`/`Space` = cycle animation frames, `Up`/`Down` = switch file, `Esc` = quit.
-Palette index 15 is rendered transparent (alpha = 0).
+Palette index 15 is rendered transparent (alpha = 0). Frames are shown with the
+game's 1-based numbers (empty records are skipped, not renumbered), and
+`--frame N` starts on frame N.

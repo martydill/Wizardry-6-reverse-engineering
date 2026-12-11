@@ -321,7 +321,10 @@ internal sealed class MainForm : Form
         for (var i = 0; i < _document.Frames.Count; i++)
         {
             var frame = _document.Frames[i];
-            _frameList.Items.Add($"Frame {i} ({frame.Width}x{frame.Height})");
+            // 1-based, as the game numbers PIC frames (frame N = record N-1).
+            _frameList.Items.Add(frame.IsEmptySlot
+                ? $"Frame {i + 1} (empty)"
+                : $"Frame {i + 1} ({frame.Width}x{frame.Height})");
         }
 
         if (_frameList.Items.Count > 0)
@@ -438,6 +441,17 @@ internal sealed class MainForm : Form
 
     private bool CanModifyFrameCount() => _document != null && _document.Kind == "pic";
 
+    private bool CanAddFrame()
+    {
+        if (_document == null || _document.Frames.Count < ImageFormats.MaxPicFrames)
+        {
+            return true;
+        }
+
+        MessageBox.Show(this, $"A PIC file holds at most {ImageFormats.MaxPicFrames} frames.", "Frame limit", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        return false;
+    }
+
     private void CopyFrame()
     {
         var frame = CurrentFrame();
@@ -447,7 +461,7 @@ internal sealed class MainForm : Form
         }
 
         _copiedFrame = FrameEditingService.Copy(frame);
-        _statusLabel.Text = $"Copied frame {_currentFrameIndex}.";
+        _statusLabel.Text = $"Copied frame {_currentFrameIndex + 1}.";
     }
 
     private void PasteFrame()
@@ -458,20 +472,23 @@ internal sealed class MainForm : Form
             return;
         }
 
+        // Snapshot before pasting so Undo restores the pixels the paste replaced.
+        var before = ClonePixels(frame.Pixels);
         if (!FrameEditingService.Paste(frame, _copiedFrame))
         {
             MessageBox.Show(this, "Copied frame dimensions do not match current frame.", "Paste failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        PushUndo();
+        _undoStacks[_currentFrameIndex].Push(before);
+        _redoStacks[_currentFrameIndex].Clear();
         Redraw();
     }
 
     private void DuplicateFrame()
     {
         var frame = CurrentFrame();
-        if (frame == null || _document == null || !CanModifyFrameCount())
+        if (frame == null || _document == null || !CanModifyFrameCount() || !CanAddFrame())
         {
             return;
         }
@@ -488,7 +505,7 @@ internal sealed class MainForm : Form
     private void InsertBlankFrameAfter()
     {
         var frame = CurrentFrame();
-        if (frame == null || _document == null || !CanModifyFrameCount())
+        if (frame == null || _document == null || !CanModifyFrameCount() || !CanAddFrame())
         {
             return;
         }
@@ -578,6 +595,7 @@ internal sealed class MainForm : Form
         }
 
         frame.Pixels[pixelIndex] = selectedColor;
+        frame.IsEmptySlot = false;
         if (!TryUpdatePaintedPixel(frame, px, py, selectedColor))
         {
             Redraw();

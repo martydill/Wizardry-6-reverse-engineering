@@ -15,11 +15,28 @@ internal sealed class IndexedFrame
 
     public byte[] Pixels { get; set; } = Array.Empty<byte>();
 
+    /// <summary>
+    /// An empty PIC frame record (a gap in the frame table). It is kept as a placeholder so that
+    /// later frames keep the game's 1-based frame numbers, and it is saved back as an empty record.
+    /// Editing its pixels turns it into a real frame.
+    /// </summary>
+    public bool IsEmptySlot { get; set; }
+
     public IndexedFrame Clone() => new IndexedFrame
     {
         Width = Width,
         Height = Height,
         Pixels = Pixels.ToArray(),
+        IsEmptySlot = IsEmptySlot,
+    };
+
+    /// <summary>An 8x8 placeholder for an empty PIC frame record, all colour 15 (transparent).</summary>
+    public static IndexedFrame CreateEmptySlot() => new IndexedFrame
+    {
+        Width = 8,
+        Height = 8,
+        Pixels = Enumerable.Repeat((byte)15, 64).ToArray(),
+        IsEmptySlot = true,
     };
 }
 
@@ -57,7 +74,10 @@ internal sealed class SpriteDocument
 internal static class ImageFormats
 {
     private const int MaxPicDecompressedBytes = 8 * 1024 * 1024;
-    private const int MaxPicFrames = 256;
+    // The game's frame table is always 25 records of 24 bytes (0x258); frame N is record N-1.
+    public const int MaxPicFrames = 25;
+    private const int PicRecordSize = 24;
+    private const int PicHeaderSize = MaxPicFrames * PicRecordSize;
     private const int MaxPicWidthTiles = 64;
     private const int MaxPicHeightTiles = 64;
     private const int MaxPicMaskBytes = 20;
@@ -155,19 +175,28 @@ internal static class ImageFormats
             throw new InvalidDataException($"PIC save supports at most {MaxPicFrames} frames.");
         }
 
-        const int recordSize = 24;
-        var headerSize = checked(document.Frames.Count * recordSize);
-        if (headerSize > ushort.MaxValue)
+        if (document.Frames.All(f => f.IsEmptySlot))
         {
-            throw new InvalidDataException("PIC header exceeds 16-bit size limit.");
+            throw new InvalidDataException("PIC save requires at least one non-empty frame.");
         }
 
+        const int recordSize = PicRecordSize;
+        const int headerSize = PicHeaderSize;
+
+        // Unused records stay zero. Record 0's offset word doubles as the header length, so it is
+        // written even when frame 1 is an empty slot.
         var header = new byte[headerSize];
         var payload = new List<byte>();
+        WriteUInt16(header, 0, headerSize);
 
         for (var i = 0; i < document.Frames.Count; i++)
         {
             var frame = document.Frames[i];
+            if (frame.IsEmptySlot)
+            {
+                continue;
+            }
+
             ValidatePicFrame(frame, i);
 
             var widthTiles = frame.Width / 8;
@@ -243,9 +272,19 @@ internal static class ImageFormats
             Palette = SpriteDocument.DefaultPalette.ToArray(),
         };
 
+        // One frame per record, so frame N stays the game's frame N; gaps become empty slots and
+        // empty records after the last frame are dropped (SavePic writes them back).
         var entries = ParsePicFrameEntries(decompressed, headerSize);
-        foreach (var entry in entries)
+        var lastUsed = entries.FindLastIndex(e => e != null);
+        for (var i = 0; i <= lastUsed; i++)
         {
+            var entry = entries[i];
+            if (entry == null)
+            {
+                doc.Frames.Add(IndexedFrame.CreateEmptySlot());
+                continue;
+            }
+
             var fullData = RebuildPicFrameTiles(decompressed, entry);
             var width = entry.WidthTiles * 8;
             var height = entry.HeightTiles * 8;
@@ -314,10 +353,11 @@ internal static class ImageFormats
         return output.ToArray();
     }
 
-    private static List<PicFrameEntry> ParsePicFrameEntries(byte[] decompressed, int headerSize)
+    /// <summary>Parses the frame table: one entry per record, null for an empty record.</summary>
+    private static List<PicFrameEntry?> ParsePicFrameEntries(byte[] decompressed, int headerSize)
     {
-        var entries = new List<PicFrameEntry>();
-        const int recordSize = 24;
+        var entries = new List<PicFrameEntry?>();
+        const int recordSize = PicRecordSize;
         if (headerSize % recordSize != 0)
         {
             throw new InvalidDataException("PIC header size is not aligned to frame record size.");
@@ -341,13 +381,9 @@ internal static class ImageFormats
             var wh = BitConverter.ToUInt16(decompressed, start + 2);
             var widthTiles = wh & 0xFF;
             var heightTiles = (wh >> 8) & 0xFF;
-            if (offset == 0 && wh == 0)
-            {
-                continue;
-            }
-
             if (widthTiles == 0 || heightTiles == 0)
             {
+                entries.Add(null);
                 continue;
             }
 
@@ -355,6 +391,12 @@ internal static class ImageFormats
             {
                 throw new InvalidDataException(
                     $"PIC frame dimensions exceed limits ({widthTiles}x{heightTiles} tiles).");
+            }
+
+            if (widthTiles * heightTiles > MaxPicMaskTiles)
+            {
+                throw new InvalidDataException(
+                    $"PIC frame {i + 1} has {widthTiles * heightTiles} tiles, more than the {MaxPicMaskTiles} the 20-byte mask can describe.");
             }
 
             var mask = new byte[20];

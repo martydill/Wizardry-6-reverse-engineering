@@ -15,6 +15,7 @@ internal static class FrameEditingService
         }
 
         target.Pixels = source.Pixels.ToArray();
+        target.IsEmptySlot = source.IsEmptySlot;
         return true;
     }
 
