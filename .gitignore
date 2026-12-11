@@ -39,4 +39,9 @@ apps/character_roster_editor/CharacterRosterEditor/obj/**/*
 apps/pic_editor/PicEditor/bin/**/*
 apps/pic_editor/PicEditor/obj/**/*
 apps/pic_editor/PicEditor.Tests/bin/**/*
-apps/pic_editor/PicEditor.Tests/obj/**/*
+apps/pic_editor/PicEditor.Tests/obj/**/*apps/map_editor/MapEditor/bin/**/*
+apps/map_editor/MapEditor/obj/**/*
+apps/map_editor/MapEditor.Tests/bin/**/*
+apps/map_editor/MapEditor.Tests/obj/**/*
+scratch/map_editor_check/**/bin/
+scratch/map_editor_check/**/obj/

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linux harness: compiles the MapEditor format code and its NUnit tests on net8.0
+       (the real projects target net48 + WinForms, which need Windows to build). -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MapEditor</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../apps/map_editor/MapEditor/*.cs" Exclude="../../apps/map_editor/MapEditor/MainForm*.cs;../../apps/map_editor/MapEditor/Program.cs;../../apps/map_editor/MapEditor/MapCanvas.cs;../../apps/map_editor/MapEditor/*Panel.cs;../../apps/map_editor/MapEditor/*Dialog.cs;../../apps/map_editor/MapEditor/UiHelpers.cs" />
+    <Compile Include="../../apps/map_editor/MapEditor.Tests/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.10.0" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>
