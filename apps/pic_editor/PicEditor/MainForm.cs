@@ -472,13 +472,16 @@ internal sealed class MainForm : Form
             return;
         }
 
+        // Snapshot before pasting so Undo restores the pixels the paste replaced.
+        var before = ClonePixels(frame.Pixels);
         if (!FrameEditingService.Paste(frame, _copiedFrame))
         {
             MessageBox.Show(this, "Copied frame dimensions do not match current frame.", "Paste failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        PushUndo();
+        _undoStacks[_currentFrameIndex].Push(before);
+        _redoStacks[_currentFrameIndex].Clear();
         Redraw();
     }
 
