@@ -32,6 +32,9 @@ jobs:
       - name: Run PIC Editor tests
         run: dotnet test apps/pic_editor/PicEditor.Tests/PicEditor.Tests.csproj --configuration Release
 
+      - name: Run Map Editor tests
+        run: dotnet test apps/map_editor/MapEditor.Tests/MapEditor.Tests.csproj --configuration Release
+
   build:
     needs: test
     runs-on: windows-latest
@@ -45,6 +48,9 @@ jobs:
           - app_name: PicEditor
             project_path: apps/pic_editor/PicEditor/PicEditor.csproj
             output_dir: apps/pic_editor/PicEditor/bin/Release/net48
+          - app_name: MapEditor
+            project_path: apps/map_editor/MapEditor/MapEditor.csproj
+            output_dir: apps/map_editor/MapEditor/bin/Release/net48
 
     steps:
       - name: Checkout
