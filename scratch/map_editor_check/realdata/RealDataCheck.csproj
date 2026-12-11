@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the MapEditor format code over real game files: round trip, validation and a field dump
+       for comparison with scratch/dump_map_record.py. Usage: dotnet run with arguments GAME_FOLDER [OUT_FOLDER] -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MapEditor</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../apps/map_editor/MapEditor/BitPacking.cs;../../../apps/map_editor/MapEditor/MapRecord.cs;../../../apps/map_editor/MapEditor/MapEvent.cs;../../../apps/map_editor/MapEditor/GameConstants.cs;../../../apps/map_editor/MapEditor/EventSchema.cs;../../../apps/map_editor/MapEditor/GameText.cs;../../../apps/map_editor/MapEditor/GameHeader.cs;../../../apps/map_editor/MapEditor/PartyState.cs;../../../apps/map_editor/MapEditor/MapDocument.cs;../../../apps/map_editor/MapEditor/MazeView.cs;../../../apps/map_editor/MapEditor/MazeAssets.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>

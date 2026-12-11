@@ -48,7 +48,9 @@ Other tools to watch for (not changed here):
   +0x00 (4 × 16-byte name forms).
 - The docs flagged in `docs/STATUS_REVIEW_2026-12.md` misread
   SCENARIO.DBS 0x9408–0x154E7 as spell, class or race tables. That range is
-  the 16 map records, identical to NEWGAME.DBS.
+  the 16 maps, with the same bytes as NEWGAME.DBS but stored as 16 chunk A
+  records (0x542 bytes from 0x9408) followed by 16 chunk B records (0x6CC
+  bytes from 0xE828); see `file_format_docs/MAP_NEWGAME_DBS.md`.
 
 ## Data sanity checks (`scratch/dump_map_record.py --checks`)
 

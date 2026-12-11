@@ -9,13 +9,16 @@ Let's see if we can change that!
 Most up to date file format docs are stored in [file_format_docs](file_format_docs/)
 
 ### Apps
-This repo currently has two tools.
+This repo currently has three tools.
 
 [Pic Editor](apps/pic_editor/) - an editor for character portraits and monster graphics
 <img src="./media/apps-pic-editor.png">
 
 [Character Roster Editor](apps/character_roster_editor/)  - an editor for character rosters (PCFILE.DBS)
 <img src="./media/apps-character-roster-editor.png">
+
+[Map Editor](apps/map_editor/) - an editor for the world maps in NEWGAME.DBS, SAVEGAME.DBS and SCENARIO.DBS (walls, features, events, encounters, flags and party start; see [docs/MAP_EDITOR.md](docs/MAP_EDITOR.md))
+<img src="./media/apps-map-editor.png">
 
 ### Stuff that has been reverse engineered 
 Here are some things that are kind of working or almost working. They assume that you have the original game data in a `gamedata/` folder.
