@@ -895,6 +895,11 @@ internal sealed class MainForm : Form
             entry.LoadTenths = (ushort)load;
         }
 
+        if (columnIndex == 10)
+        {
+            SetLoadCellNeedsReview(row, false);
+        }
+
         if (EditorParsing.TryParseUnsigned(row.Cells[11].Value, byte.MaxValue, out var b4))
         {
             entry.Byte4 = (byte)b4;
@@ -923,6 +928,7 @@ internal sealed class MainForm : Form
     {
         var entry = selected.Inventory[slot];
         entry.ItemId = itemId;
+        var weightKnown = true;
         if (itemId == 0)
         {
             entry.LoadTenths = 0;
@@ -931,8 +937,20 @@ internal sealed class MainForm : Form
         {
             entry.LoadTenths = item.WeightTenths;
         }
+        else
+        {
+            weightKnown = false;
+        }
 
         var row = _inventoryGrid.Rows[slot];
+        SetLoadCellNeedsReview(row, !weightKnown);
+        if (!weightKnown)
+        {
+            _statusLabel.Text = _scenarioDatabase == null
+                ? $"No SCENARIO.DBS loaded, so slot {slot}'s load was left at {entry.LoadTenths}. Check it."
+                : $"Item {itemId} is not in SCENARIO.DBS, so slot {slot}'s load was left at {entry.LoadTenths}. Check it.";
+        }
+
         var previous = _isUpdatingUi;
         _isUpdatingUi = true;
         try
@@ -947,6 +965,13 @@ internal sealed class MainForm : Form
         }
 
         MarkDirty();
+    }
+
+    private static void SetLoadCellNeedsReview(DataGridViewRow row, bool needsReview)
+    {
+        var cell = row.Cells[10];
+        cell.Style.BackColor = needsReview ? Color.FromArgb(255, 243, 205) : Color.Empty;
+        cell.ToolTipText = needsReview ? "Weight unknown for this item id: check the load value." : string.Empty;
     }
 
     private void PickItemForCurrentInventoryRow()
@@ -1322,6 +1347,7 @@ internal sealed class MainForm : Form
         _document.Records.AddRange(_records);
 
         var backupPath = outputPath + ".bak";
+        var replacedExistingFile = File.Exists(outputPath);
         try
         {
             _document.Save(outputPath!, backupPath);
@@ -1343,7 +1369,7 @@ internal sealed class MainForm : Form
 
         if (showSuccessMessage)
         {
-            _statusLabel.Text = File.Exists(backupPath)
+            _statusLabel.Text = replacedExistingFile
                 ? $"Saved. Previous version kept as {Path.GetFileName(backupPath)}."
                 : "Saved.";
         }
@@ -1368,7 +1394,7 @@ internal sealed class MainForm : Form
     {
         var warnings = _records
             .Where(record => record.IsActive)
-            .SelectMany(record => record.GetValidationWarnings().Select(warning => $"Slot {record.SlotIndex} ({record.Name}): {warning}"))
+            .SelectMany(record => record.GetNewValidationWarnings().Select(warning => $"Slot {record.SlotIndex} ({record.Name}): {warning}"))
             .ToList();
         if (warnings.Count == 0)
         {

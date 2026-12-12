@@ -42,6 +42,9 @@ internal sealed class CharacterRecord
     // Name as decoded at load time; the name bytes are rewritten only when Name changes.
     private string _loadedName = string.Empty;
 
+    // Validation problems already present in the file when the record was loaded.
+    private HashSet<string> _baselineWarningCodes = new HashSet<string>(StringComparer.Ordinal);
+
     public int SlotIndex { get; internal set; }
 
     public string Name { get; set; } = string.Empty;
@@ -137,6 +140,7 @@ internal sealed class CharacterRecord
 
         RawRecordBytes = new byte[RecordSize];
         _loadedName = string.Empty;
+        _baselineWarningCodes.Clear();
     }
 
     public static CharacterRecord FromBytes(int slotIndex, byte[] data)
@@ -195,6 +199,7 @@ internal sealed class CharacterRecord
             entry.Byte7 = data[offset + 7];
         }
 
+        record._baselineWarningCodes = new HashSet<string>(record.CollectWarnings().Select(warning => warning.Code), StringComparer.Ordinal);
         return record;
     }
 
@@ -344,7 +349,24 @@ internal sealed class CharacterRecord
     /// <summary>Plausibility checks for an active character. Returns human-readable warnings.</summary>
     public IReadOnlyList<string> GetValidationWarnings()
     {
-        var warnings = new List<string>();
+        return CollectWarnings().Select(warning => warning.Message).ToList();
+    }
+
+    /// <summary>
+    /// Warnings for problems that were not already present when the record was loaded. Values the
+    /// game itself wrote (for example an over-encumbered character) are not reported on every save.
+    /// </summary>
+    public IReadOnlyList<string> GetNewValidationWarnings()
+    {
+        return CollectWarnings()
+            .Where(warning => !_baselineWarningCodes.Contains(warning.Code))
+            .Select(warning => warning.Message)
+            .ToList();
+    }
+
+    private List<(string Code, string Message)> CollectWarnings()
+    {
+        var warnings = new List<(string Code, string Message)>();
         if (!IsActive)
         {
             return warnings;
@@ -353,67 +375,67 @@ internal sealed class CharacterRecord
         var name = Name ?? string.Empty;
         if (name.Length > MaxNameLength)
         {
-            warnings.Add($"Name is longer than {MaxNameLength} characters and will be truncated.");
+            warnings.Add(("name-length", $"Name is longer than {MaxNameLength} characters and will be truncated."));
         }
 
         if (name.Any(c => !IsValidNameCharacter(c)))
         {
-            warnings.Add("Name contains characters outside printable ASCII.");
+            warnings.Add(("name-chars", "Name contains characters outside printable ASCII."));
         }
 
         if (HitPointsCurrent > HitPointsMax)
         {
-            warnings.Add($"HP current ({HitPointsCurrent}) is above HP max ({HitPointsMax}).");
+            warnings.Add(("hp", $"HP current ({HitPointsCurrent}) is above HP max ({HitPointsMax})."));
         }
 
         if (StaminaCurrent > StaminaMax)
         {
-            warnings.Add($"Stamina current ({StaminaCurrent}) is above stamina max ({StaminaMax}).");
+            warnings.Add(("stamina", $"Stamina current ({StaminaCurrent}) is above stamina max ({StaminaMax})."));
         }
 
         if (LoadCurrentTenths > LoadMaxTenths)
         {
-            warnings.Add($"Current load ({LoadCurrentTenths / 10.0:0.0}) is above max load ({LoadMaxTenths / 10.0:0.0}).");
+            warnings.Add(("load", $"Current load ({LoadCurrentTenths / 10.0:0.0}) is above max load ({LoadMaxTenths / 10.0:0.0})."));
         }
 
         for (var i = 0; i < SpellPointsCurrent.Length; i++)
         {
             if (SpellPointsCurrent[i] > SpellPointsMax[i])
             {
-                warnings.Add($"{SpellCatalog.SchoolNames[i]} spell points current ({SpellPointsCurrent[i]}) is above max ({SpellPointsMax[i]}).");
+                warnings.Add(("sp-" + i, $"{SpellCatalog.SchoolNames[i]} spell points current ({SpellPointsCurrent[i]}) is above max ({SpellPointsMax[i]})."));
             }
         }
 
         if (!LookupTables.Races.ContainsKey(RaceId))
         {
-            warnings.Add($"Race id {RaceId} is not a known race.");
+            warnings.Add(("race", $"Race id {RaceId} is not a known race."));
         }
 
         if (!LookupTables.Genders.ContainsKey(GenderId))
         {
-            warnings.Add($"Gender id {GenderId} is not 0 (male) or 1 (female).");
+            warnings.Add(("gender", $"Gender id {GenderId} is not 0 (male) or 1 (female)."));
         }
 
         if (!LookupTables.Classes.ContainsKey(ClassId))
         {
-            warnings.Add($"Class id {ClassId} is not a known class.");
+            warnings.Add(("class", $"Class id {ClassId} is not a known class."));
         }
 
         if (InventoryPage1Count > InventoryPageSize || InventoryPage2Count > InventoryPageSize)
         {
-            warnings.Add($"Inventory page counts ({InventoryPage1Count}, {InventoryPage2Count}) exceed {InventoryPageSize} slots per page.");
+            warnings.Add(("page-overflow", $"Inventory page counts ({InventoryPage1Count}, {InventoryPage2Count}) exceed {InventoryPageSize} slots per page."));
         }
 
         if (InventoryPage1Count < CountVisibleSlots(0) || InventoryPage2Count < CountVisibleSlots(InventoryPageSize))
         {
-            warnings.Add("Some inventory items are beyond the page counts and may be hidden in the game.");
+            warnings.Add(("page-hidden", "Some inventory items are beyond the page counts and may be hidden in the game."));
         }
 
         for (var spellId = SpellCatalog.SpellCount; spellId < KnownSpellsBitset.Length * 8; spellId++)
         {
             if (IsSpellKnown(spellId))
             {
-                warnings.Add($"Known-spell bit {spellId} is set, but spell ids only run 0..{SpellCatalog.SpellCount - 1}.");
+                warnings.Add(("spell-bits", $"Known-spell bit {spellId} is set, but spell ids only run 0..{SpellCatalog.SpellCount - 1}."));
                 break;
             }
         }

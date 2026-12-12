@@ -34,6 +34,7 @@ internal sealed class ItemPickerDialog : Form
 
         _itemsList.Dock = DockStyle.Fill;
         _itemsList.IntegralHeight = false;
+        _itemsList.FormattingEnabled = true; // required for the Format event below to be raised
         _itemsList.Format += (_, e) =>
         {
             if (e.ListItem is ItemMetadata item)

@@ -237,6 +237,41 @@ public sealed class CharacterRecordFeatureTests
     }
 
     [Test]
+    public void NewValidationWarnings_IgnoreProblemsPresentAtLoad_ButReportNewOnes()
+    {
+        var bytes = new byte[CharacterRecord.RecordSize];
+        bytes[0] = (byte)'O';
+        bytes[0x020] = 200; // load current 20.0
+        bytes[0x022] = 100; // load max 10.0
+        var record = CharacterRecord.FromBytes(0, bytes);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(record.GetValidationWarnings(), Has.Some.Contains("load"));
+            Assert.That(record.GetNewValidationWarnings(), Is.Empty);
+        });
+
+        record.HitPointsCurrent = 9;
+        record.HitPointsMax = 1;
+        Assert.That(record.GetNewValidationWarnings(), Has.Exactly(1).Contains("HP current"));
+    }
+
+    [Test]
+    public void NewValidationWarnings_ReportEverythingAfterClearAndRefill()
+    {
+        var bytes = new byte[CharacterRecord.RecordSize];
+        bytes[0] = (byte)'O';
+        bytes[0x018] = 5; // HP current above max (0)
+        var record = CharacterRecord.FromBytes(0, bytes);
+        Assert.That(record.GetNewValidationWarnings(), Is.Empty);
+
+        record.Clear();
+        record.Name = "NEW";
+        record.HitPointsCurrent = 5;
+        Assert.That(record.GetNewValidationWarnings(), Has.Some.Contains("HP current"));
+    }
+
+    [Test]
     public void Validation_IgnoresEmptySlots()
     {
         var record = CharacterRecord.FromBytes(0, Enumerable.Repeat((byte)0xFF, CharacterRecord.RecordSize).Select((b, i) => i < 8 ? (byte)0 : b).ToArray());
@@ -366,6 +401,32 @@ public sealed class PcfileDocumentPreservationTests
                 Assert.That(PcfileDocument.Load(path).Records[0].Name, Is.EqualTo("NEW"));
                 Assert.That(File.ReadAllBytes(backup), Is.EqualTo(original));
                 Assert.That(Directory.GetFiles(directory).Select(Path.GetFileName), Is.EquivalentTo(new[] { "PCFILE.DBS", "PCFILE.DBS.bak" }));
+            });
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Test]
+    public void Save_DoesNotTouchUnrelatedTmpFile_OrCreateBackupForNewFile()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "roster-save-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "PCFILE.DBS");
+            var userTmp = path + ".tmp";
+            File.WriteAllBytes(userTmp, new byte[] { 9, 8, 7 });
+
+            var document = PcfileDocument.FromBytes(BuildFile(PcfileDocument.DefaultRecordSize, 1, 1, Array.Empty<byte>()));
+            document.Save(path, path + ".bak");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(File.ReadAllBytes(userTmp), Is.EqualTo(new byte[] { 9, 8, 7 }));
+                Assert.That(Directory.GetFiles(directory).Select(Path.GetFileName), Is.EquivalentTo(new[] { "PCFILE.DBS", "PCFILE.DBS.tmp" }));
             });
         }
         finally

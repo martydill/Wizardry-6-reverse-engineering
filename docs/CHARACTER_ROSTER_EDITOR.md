@@ -32,7 +32,8 @@ A WinForms editor for `PCFILE.DBS` character rosters.
 - **Inventory**: 20 entries (`item id`, `load`, bytes `+0x04..+0x07`). When `SCENARIO.DBS` is found
   next to the roster (or in `gamedata/`, the parent folder, or the parent's `gamedata/`), item names
   and stats are shown, **Pick Item...** chooses an item by name, and changing an item id fills in its
-  load from the item's weight. **Recalculate Load & Page Counts** sets each page count to
+  load from the item's weight. If the weight is unknown (item not in `SCENARIO.DBS`, or no
+  `SCENARIO.DBS` loaded), the load is left as it was and its cell is highlighted for review. **Recalculate Load & Page Counts** sets each page count to
   the index of the last occupied slot on that page + 1, and sets current load to the sum of the entries'
   load. Stack quantities are not applied, because the game's stackable-type table is not decoded.
 - **Known Spells**: a checklist of spells 0..81 with names, kept in sync with the raw 12-byte hex
@@ -51,11 +52,14 @@ A WinForms editor for `PCFILE.DBS` character rosters.
   file, are rejected with an error message instead of crashing.
 - Grid cells reject out-of-range or non-numeric values (for example `300` in a byte column) instead of
   silently storing 0.
-- Saving writes to a temporary file first and then replaces the target, keeping the previous version as
-  `PCFILE.DBS.bak`. A failed save leaves the original file untouched and reports the error.
+- Saving writes to a uniquely named hidden temporary file in the same folder and then replaces the
+  target, keeping the previous version as `PCFILE.DBS.bak`. The folder must allow creating files. A failed save leaves the original file untouched and reports the error.
 - Before saving, active characters are checked for implausible values (current above max for
   HP / stamina / load / spell points, unknown race / gender / class ids, items hidden beyond the page
-  counts, known-spell bits above 81, invalid names). The user can save anyway.
+  counts, known-spell bits above 81, invalid names). Only problems that were not already in the file
+  when it was opened are reported, so values the game wrote itself (for example an over-encumbered
+  character) do not trigger the prompt on every save. A problem that was present at load stays
+  unreported even if the value is edited further. The user can save anyway.
 - Unknown race / gender / class ids are shown as `Unknown (id)` for that character only.
 
 ## File Format Coverage

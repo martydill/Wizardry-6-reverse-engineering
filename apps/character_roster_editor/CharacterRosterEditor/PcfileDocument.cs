@@ -129,7 +129,10 @@ internal sealed class PcfileDocument
     {
         var bytes = ToBytes();
         var fullPath = Path.GetFullPath(path);
-        var tempPath = fullPath + ".tmp";
+        // Unique name so an existing file (for example PCFILE.DBS.tmp) is never overwritten.
+        var tempPath = Path.Combine(
+            Path.GetDirectoryName(fullPath) ?? string.Empty,
+            $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
 
         try
         {
