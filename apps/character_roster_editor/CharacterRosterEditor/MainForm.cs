@@ -1,23 +1,26 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 
 namespace CharacterRosterEditor;
 
 internal sealed class MainForm : Form
 {
-    private static readonly string[] SpellSchoolNames = { "Fire", "Water", "Air", "Earth", "Mental", "Magic" };
+    private const string CharacterFileFilter = "Wizardry 6 character (*.w6char)|*.w6char|All files (*.*)|*.*";
     private static readonly int[] VisibleSkillIndices = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 22, 23, 24, 25, 26, 27, 28, 29 };
 
     private readonly BindingList<CharacterRecord> _records = new BindingList<CharacterRecord>();
 
     private readonly DataGridView _grid = new DataGridView();
+    private readonly TabControl _editorTabs = new TabControl();
+    private readonly Label _statusLabel = new Label();
     private readonly TextBox _nameTextBox = new TextBox();
     private readonly NumericUpDown _levelNumeric = new NumericUpDown();
     private readonly NumericUpDown _rankNumeric = new NumericUpDown();
@@ -36,33 +39,35 @@ internal sealed class MainForm : Form
     private readonly TableLayoutPanel _statsPanel = new TableLayoutPanel();
     private readonly NumericUpDown[] _statEditors = new NumericUpDown[8];
     private readonly PictureBox _portraitPictureBox = new PictureBox();
-    private readonly Label _portraitInfoLabel = new Label();
     private readonly Button _portraitPrevButton = new Button();
     private readonly Button _portraitNextButton = new Button();
     private readonly DataGridView _spellPointsGrid = new DataGridView();
     private readonly DataGridView _skillsGrid = new DataGridView();
     private readonly DataGridView _inventoryGrid = new DataGridView();
+    private readonly DataGridView _rawBytesGrid = new DataGridView();
     private readonly Label _scenarioStatusLabel = new Label();
+    private readonly Button _pickItemButton = new Button();
     private readonly TextBox _knownSpellsHexTextBox = new TextBox();
+    private readonly CheckedListBox _knownSpellsList = new CheckedListBox();
 
     private string? _currentPath;
-    private string? _scenarioPath;
     private PcfileDocument? _document;
     private ScenarioDatabase? _scenarioDatabase;
     private bool _isUpdatingUi;
     private bool _hasUnsavedChanges;
-    private readonly System.Collections.Generic.Dictionary<string, Bitmap[]> _portraitFramesByFile =
-        new System.Collections.Generic.Dictionary<string, Bitmap[]>(StringComparer.OrdinalIgnoreCase);
+    private bool _slotMoveConfirmed;
+    private readonly Dictionary<string, Bitmap[]> _portraitFramesByFile = new Dictionary<string, Bitmap[]>(StringComparer.OrdinalIgnoreCase);
 
     public MainForm()
     {
-        Text = "Wizardry 6 Character Roster Editor";
         Width = 1500;
         Height = 900;
         StartPosition = FormStartPosition.CenterScreen;
 
         BuildUi();
         ApplyStyle();
+        UpdateTitle();
+        UpdateSlotState(null);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -73,6 +78,13 @@ internal sealed class MainForm : Form
         }
 
         base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        SetPortraitImage(null);
+        DisposePortraitFrames();
+        base.OnFormClosed(e);
     }
 
     private void BuildUi()
@@ -99,9 +111,18 @@ internal sealed class MainForm : Form
         };
 
         buttonPanel.Controls.Add(CreateButton("Open PCFILE.DBS", (_, __) => OpenFile()));
-        buttonPanel.Controls.Add(CreateButton("Save", (_, __) => SaveFile(false)));
-        buttonPanel.Controls.Add(CreateButton("Save As", (_, __) => SaveFile(true)));
-        buttonPanel.Controls.Add(CreateButton("Delete Character", (_, __) => DeleteSelectedCharacter()));
+        buttonPanel.Controls.Add(CreateButton("Save", (_, __) => SaveFile(false, true)));
+        buttonPanel.Controls.Add(CreateButton("Save As", (_, __) => SaveFile(true, true)));
+        buttonPanel.Controls.Add(CreateButton("Delete", (_, __) => DeleteSelectedCharacter()));
+        buttonPanel.Controls.Add(CreateButton("Duplicate", (_, __) => DuplicateSelectedCharacter()));
+        buttonPanel.Controls.Add(CreateButton("Move Up", (_, __) => MoveSelectedCharacter(-1)));
+        buttonPanel.Controls.Add(CreateButton("Move Down", (_, __) => MoveSelectedCharacter(1)));
+        buttonPanel.Controls.Add(CreateButton("Import...", (_, __) => ImportCharacter()));
+        buttonPanel.Controls.Add(CreateButton("Export...", (_, __) => ExportCharacter()));
+
+        _statusLabel.AutoSize = true;
+        _statusLabel.Margin = new Padding(8, 8, 0, 0);
+        buttonPanel.Controls.Add(_statusLabel);
 
         root.Controls.Add(buttonPanel, 0, 0);
         root.SetColumnSpan(buttonPanel, 2);
@@ -109,14 +130,15 @@ internal sealed class MainForm : Form
         BuildRosterGrid();
         root.Controls.Add(_grid, 0, 1);
 
-        var editorTabs = new TabControl { Dock = DockStyle.Fill };
-        editorTabs.TabPages.Add(new TabPage("Core") { Controls = { BuildCoreEditorPanel() } });
-        editorTabs.TabPages.Add(new TabPage("Spell Points") { Controls = { BuildSpellPointsPanel() } });
-        editorTabs.TabPages.Add(new TabPage("Skills") { Controls = { BuildSkillsPanel() } });
-        editorTabs.TabPages.Add(new TabPage("Inventory") { Controls = { BuildInventoryPanel() } });
-        editorTabs.TabPages.Add(new TabPage("Known Spells") { Controls = { BuildKnownSpellsPanel() } });
+        _editorTabs.Dock = DockStyle.Fill;
+        _editorTabs.TabPages.Add(new TabPage("Core") { Controls = { BuildCoreEditorPanel() } });
+        _editorTabs.TabPages.Add(new TabPage("Spell Points") { Controls = { BuildSpellPointsPanel() } });
+        _editorTabs.TabPages.Add(new TabPage("Skills") { Controls = { BuildSkillsPanel() } });
+        _editorTabs.TabPages.Add(new TabPage("Inventory") { Controls = { BuildInventoryPanel() } });
+        _editorTabs.TabPages.Add(new TabPage("Known Spells") { Controls = { BuildKnownSpellsPanel() } });
+        _editorTabs.TabPages.Add(new TabPage("Raw Bytes") { Controls = { BuildRawBytesPanel() } });
 
-        root.Controls.Add(editorTabs, 1, 1);
+        root.Controls.Add(_editorTabs, 1, 1);
     }
 
     private void BuildRosterGrid()
@@ -127,10 +149,10 @@ internal sealed class MainForm : Form
         _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _grid.AllowUserToAddRows = false;
         _grid.AllowUserToDeleteRows = false;
+        _grid.ReadOnly = true;
         _grid.DataSource = _records;
         _grid.RowHeadersVisible = false;
         _grid.SelectionChanged += (_, __) => LoadSelectionIntoEditor();
-        _grid.CellClick += (_, __) => LoadSelectionIntoEditor();
 
         _grid.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = nameof(CharacterRecord.SlotIndex), HeaderText = "Slot", Width = 50 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { DataPropertyName = nameof(CharacterRecord.Name), HeaderText = "Name", Width = 140 });
@@ -153,6 +175,15 @@ internal sealed class MainForm : Form
         ConfigureNumeric(_ageNumeric, 0, uint.MaxValue / 365u);
         ConfigureNumeric(_levelNumeric, 0, ushort.MaxValue);
         ConfigureNumeric(_rankNumeric, 0, ushort.MaxValue);
+
+        _nameTextBox.MaxLength = CharacterRecord.MaxNameLength;
+        _nameTextBox.KeyPress += (_, e) =>
+        {
+            if (!char.IsControl(e.KeyChar) && !CharacterRecord.IsValidNameCharacter(e.KeyChar))
+            {
+                e.Handled = true;
+            }
+        };
 
         BuildStatsEditor();
 
@@ -193,8 +224,8 @@ internal sealed class MainForm : Form
         AddEditorRow(identity, 5, "HP Max", ConfigureNumeric(_hpMaxNumeric, 0, ushort.MaxValue));
         AddEditorRow(identity, 6, "Stamina Cur", ConfigureNumeric(_staminaCurNumeric, 0, ushort.MaxValue));
         AddEditorRow(identity, 7, "Stamina Max", ConfigureNumeric(_staminaMaxNumeric, 0, ushort.MaxValue));
-        AddEditorRow(identity, 8, "Load Cur (x10)", ConfigureNumeric(_loadCurNumeric, 0, 65535));
-        AddEditorRow(identity, 9, "Load Max (x10)", ConfigureNumeric(_loadMaxNumeric, 0, 65535));
+        AddEditorRow(identity, 8, "Load Cur (x10)", ConfigureNumeric(_loadCurNumeric, 0, ushort.MaxValue));
+        AddEditorRow(identity, 9, "Load Max (x10)", ConfigureNumeric(_loadMaxNumeric, 0, ushort.MaxValue));
         AddEditorRow(identity, 10, "Race", _raceCombo);
         AddEditorRow(identity, 11, "Gender", _genderCombo);
         AddEditorRow(identity, 12, "Class", _classCombo);
@@ -267,6 +298,7 @@ internal sealed class MainForm : Form
         _spellPointsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "School", ReadOnly = true, Width = 120 });
         _spellPointsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Current", Width = 90 });
         _spellPointsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Max", Width = 90 });
+        AttachValidation(_spellPointsGrid, column => column == 1 || column == 2 ? NumberRule(ushort.MaxValue) : null);
         _spellPointsGrid.CellEndEdit += (_, __) => ApplySpellPointGrid();
 
         var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
@@ -280,6 +312,7 @@ internal sealed class MainForm : Form
         _skillsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Index", ReadOnly = true, Width = 60 });
         _skillsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Label", ReadOnly = true, Width = 180 });
         _skillsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Value", Width = 80 });
+        AttachValidation(_skillsGrid, column => column == 2 ? NumberRule(byte.MaxValue) : null);
         _skillsGrid.CellEndEdit += (_, __) => ApplySkillsGrid();
 
         var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
@@ -305,37 +338,101 @@ internal sealed class MainForm : Form
         _inventoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "B5", Width = 60 });
         _inventoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "B6", Width = 60 });
         _inventoryGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "B7", Width = 60 });
-        _inventoryGrid.CellEndEdit += (_, __) => ApplyInventoryGrid();
+        AttachValidation(_inventoryGrid, column => column switch
+        {
+            1 or 10 => NumberRule(ushort.MaxValue),
+            >= 11 and <= 14 => NumberRule(byte.MaxValue),
+            _ => null,
+        });
+        _inventoryGrid.CellEndEdit += (_, e) => ApplyInventoryGrid(e.RowIndex, e.ColumnIndex);
+
+        _pickItemButton.Text = "Pick Item...";
+        _pickItemButton.AutoSize = true;
+        _pickItemButton.Enabled = false;
+        _pickItemButton.Click += (_, __) => PickItemForCurrentInventoryRow();
+
+        var recalcButton = new Button { Text = "Recalculate Load && Page Counts", AutoSize = true };
+        recalcButton.Click += (_, __) => RecalculateInventoryTotals();
+
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        _scenarioStatusLabel.AutoSize = true;
+        _scenarioStatusLabel.Margin = new Padding(8, 8, 0, 0);
+        _scenarioStatusLabel.Text = "No scenario.dbs loaded.";
+        toolbar.Controls.Add(_pickItemButton);
+        toolbar.Controls.Add(recalcButton);
+        toolbar.Controls.Add(_scenarioStatusLabel);
 
         var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), RowCount = 2, ColumnCount = 1 };
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-        _scenarioStatusLabel.Dock = DockStyle.Fill;
-        _scenarioStatusLabel.Height = 24;
-        _scenarioStatusLabel.Text = "No scenario.dbs loaded.";
-
-        panel.Controls.Add(_scenarioStatusLabel, 0, 0);
+        panel.Controls.Add(toolbar, 0, 0);
         panel.Controls.Add(_inventoryGrid, 0, 1);
         return panel;
     }
 
     private Control BuildKnownSpellsPanel()
     {
-        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16) };
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), RowCount = 3, ColumnCount = 1 };
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        var label = new Label
+        {
+            AutoSize = true,
+            Text = "Known spells: tick spells below, or edit the raw 12-byte bitset (24 hex chars, spell id = bit index). "
+                + $"Bits {SpellCatalog.SpellCount}..95 are not real spells and are only editable as hex.",
+            MaximumSize = new Size(700, 0),
+        };
+
+        _knownSpellsHexTextBox.Dock = DockStyle.Fill;
+        _knownSpellsHexTextBox.TextChanged += (_, __) => ApplyKnownSpellsHex();
+
+        _knownSpellsList.Dock = DockStyle.Fill;
+        _knownSpellsList.CheckOnClick = true;
+        _knownSpellsList.MultiColumn = true;
+        _knownSpellsList.ColumnWidth = 260;
+        _knownSpellsList.IntegralHeight = false;
+        foreach (var spell in SpellCatalog.Spells)
+        {
+            _knownSpellsList.Items.Add(spell);
+        }
+
+        _knownSpellsList.ItemCheck += KnownSpellsListOnItemCheck;
+
+        panel.Controls.Add(label, 0, 0);
+        panel.Controls.Add(_knownSpellsHexTextBox, 0, 1);
+        panel.Controls.Add(_knownSpellsList, 0, 2);
+        return panel;
+    }
+
+    private Control BuildRawBytesPanel()
+    {
+        ConfigureTableGrid(_rawBytesGrid);
+        _rawBytesGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Offset", ReadOnly = true, Width = 70 });
+        _rawBytesGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Len", ReadOnly = true, Width = 50 });
+        _rawBytesGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Region", ReadOnly = true, Width = 260 });
+        _rawBytesGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = "Bytes (hex)",
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+            DefaultCellStyle = { WrapMode = DataGridViewTriState.True, Font = new Font(FontFamily.GenericMonospace, 9F) },
+        });
+        _rawBytesGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
+        AttachValidation(_rawBytesGrid, column => column == 3 ? HexRule : null);
+        _rawBytesGrid.CellEndEdit += (_, e) => ApplyRawBytesRow(e.RowIndex);
+
         var label = new Label
         {
             Dock = DockStyle.Top,
-            Height = 48,
-            Text = "Known spells bitset hex (12 bytes / 24 hex chars, spell id = bit index).",
+            Height = 40,
+            Text = "Undecoded record regions. Edits are written back verbatim; change these only for reverse-engineering experiments.",
         };
 
-        _knownSpellsHexTextBox.Dock = DockStyle.Top;
-        _knownSpellsHexTextBox.Height = 28;
-        _knownSpellsHexTextBox.TextChanged += (_, __) => ApplyKnownSpellsHex();
-
-        panel.Controls.Add(_knownSpellsHexTextBox);
+        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
+        panel.Controls.Add(_rawBytesGrid);
         panel.Controls.Add(label);
         return panel;
     }
@@ -417,6 +514,7 @@ internal sealed class MainForm : Form
         {
             selected.AgeDays = targetAgeYears * 365u;
         }
+
         selected.HitPointsCurrent = (ushort)_hpCurNumeric.Value;
         selected.HitPointsMax = (ushort)_hpMaxNumeric.Value;
         selected.StaminaCurrent = (ushort)_staminaCurNumeric.Value;
@@ -453,85 +551,117 @@ internal sealed class MainForm : Form
     private void LoadSelectionIntoEditor()
     {
         var selected = GetSelectedRecord();
+        UpdateSlotState(selected);
         if (selected == null)
         {
-            _portraitPictureBox.Image = null;
-            _portraitInfoLabel.Text = "No portrait loaded.";
-            _portraitPrevButton.Enabled = false;
-            _portraitNextButton.Enabled = false;
+            SetPortraitImage(null);
             return;
         }
 
         _isUpdatingUi = true;
-        _nameTextBox.Text = selected.Name;
-        SetNumericValue(_levelNumeric, selected.Level);
-        SetNumericValue(_rankNumeric, selected.Rank);
-        SetNumericValue(_ageNumeric, selected.AgeYears);
-        SetNumericValue(_hpCurNumeric, selected.HitPointsCurrent);
-        SetNumericValue(_hpMaxNumeric, selected.HitPointsMax);
-        SetNumericValue(_staminaCurNumeric, selected.StaminaCurrent);
-        SetNumericValue(_staminaMaxNumeric, selected.StaminaMax);
-        SetNumericValue(_loadCurNumeric, selected.LoadCurrentTenths);
-        SetNumericValue(_loadMaxNumeric, selected.LoadMaxTenths);
-        SetNumericValue(_inventoryPage1Numeric, selected.InventoryPage1Count);
-        SetNumericValue(_inventoryPage2Numeric, selected.InventoryPage2Count);
-
-        SelectComboByKey(_raceCombo, selected.RaceId);
-        SelectComboByKey(_genderCombo, selected.GenderId);
-        SelectComboByKey(_classCombo, selected.ClassId);
-
-        for (var i = 0; i < 8; i++)
+        try
         {
-            _statEditors[i].Value = selected.Stats[i];
+            _nameTextBox.Text = selected.Name;
+            SetNumericValue(_levelNumeric, selected.Level);
+            SetNumericValue(_rankNumeric, selected.Rank);
+            SetNumericValue(_ageNumeric, selected.AgeYears);
+            SetNumericValue(_hpCurNumeric, selected.HitPointsCurrent);
+            SetNumericValue(_hpMaxNumeric, selected.HitPointsMax);
+            SetNumericValue(_staminaCurNumeric, selected.StaminaCurrent);
+            SetNumericValue(_staminaMaxNumeric, selected.StaminaMax);
+            SetNumericValue(_loadCurNumeric, selected.LoadCurrentTenths);
+            SetNumericValue(_loadMaxNumeric, selected.LoadMaxTenths);
+            SetNumericValue(_inventoryPage1Numeric, selected.InventoryPage1Count);
+            SetNumericValue(_inventoryPage2Numeric, selected.InventoryPage2Count);
+
+            SelectComboByKey(_raceCombo, selected.RaceId);
+            SelectComboByKey(_genderCombo, selected.GenderId);
+            SelectComboByKey(_classCombo, selected.ClassId);
+
+            for (var i = 0; i < 8; i++)
+            {
+                _statEditors[i].Value = selected.Stats[i];
+            }
+
+            RefreshSpellPointsGrid(selected);
+            RefreshSkillsGrid(selected);
+            RefreshInventoryGrid(selected);
+            RefreshKnownSpells(selected, updateHexText: true);
+            RefreshRawBytesGrid(selected);
+            RefreshPortraitPreview(selected);
         }
+        finally
+        {
+            _isUpdatingUi = false;
+        }
+    }
 
-        RefreshSpellPointsGrid(selected);
-        RefreshSkillsGrid(selected);
-        RefreshInventoryGrid(selected);
-        _knownSpellsHexTextBox.Text = BitConverter.ToString(selected.KnownSpellsBitset).Replace("-", string.Empty);
-        RefreshPortraitPreview(selected);
+    private void UpdateSlotState(CharacterRecord? selected)
+    {
+        var active = selected?.IsActive == true;
+        _editorTabs.Enabled = active;
+        _portraitPrevButton.Enabled = active;
+        _portraitNextButton.Enabled = active;
 
-        _isUpdatingUi = false;
+        if (_document == null)
+        {
+            _statusLabel.Text = "Open a PCFILE.DBS to begin.";
+        }
+        else if (selected == null)
+        {
+            _statusLabel.Text = string.Empty;
+        }
+        else if (!active)
+        {
+            _statusLabel.Text = $"Slot {selected.SlotIndex} is empty. Use Duplicate or Import to fill it.";
+        }
+        else
+        {
+            _statusLabel.Text = string.Empty;
+        }
     }
 
     private void RefreshPortraitPreview(CharacterRecord selected)
     {
-        var portraitIndexRaw = selected.PortraitIndex;
-        var portraitFileRaw = selected.PortraitFileSelector;
-        var portraitFrameRaw = selected.PortraitFrameSelector;
-        _portraitPrevButton.Enabled = true;
-        _portraitNextButton.Enabled = true;
-        var portrait = ResolvePortraitReference(portraitIndexRaw, portraitFileRaw, portraitFrameRaw);
-        if (portrait == null)
-        {
-            _portraitPictureBox.Image = null;
-            _portraitInfoLabel.Text = $"Portrait not available (raw 0x19C={portraitIndexRaw}, 0x1A9={portraitFileRaw}, 0x1AA={portraitFrameRaw}).";
-            return;
-        }
-
-        if (!_portraitFramesByFile.TryGetValue(portrait.Value.FileName, out var frames)
+        var portrait = ResolvePortraitReference(selected.PortraitIndex, selected.PortraitFileSelector, selected.PortraitFrameSelector);
+        if (portrait == null
+            || !_portraitFramesByFile.TryGetValue(portrait.Value.FileName, out var frames)
             || portrait.Value.FrameIndex < 0
             || portrait.Value.FrameIndex >= frames.Length)
         {
-            _portraitPictureBox.Image = null;
-            _portraitInfoLabel.Text = $"Missing {portrait.Value.FileName} frame {portrait.Value.FrameIndex}.";
+            SetPortraitImage(null);
             return;
         }
 
-        _portraitPictureBox.Image = ScaleNearest(frames[portrait.Value.FrameIndex], 4);
-        _portraitInfoLabel.Text = $"{portrait.Value.FileName} frame {portrait.Value.FrameIndex} via {portrait.Value.Source} (raw: 0x19C={portraitIndexRaw}, 0x1A9={portraitFileRaw}, 0x1AA={portraitFrameRaw})";
+        SetPortraitImage(ScaleNearest(frames[portrait.Value.FrameIndex], 4));
+    }
+
+    private void SetPortraitImage(Image? image)
+    {
+        var previous = _portraitPictureBox.Image;
+        _portraitPictureBox.Image = image;
+        previous?.Dispose();
     }
 
     private void CyclePortraitIndex(int delta)
     {
         var selected = GetSelectedRecord();
-        if (selected == null)
+        if (selected == null || !selected.IsActive)
         {
             return;
         }
 
-        const int portraitCount = 42;
-        var nextIndex = (selected.PortraitIndex + delta + portraitCount) % portraitCount;
+        const int portraitCount = CharacterRecord.PortraitCount;
+        int nextIndex;
+        if (selected.PortraitIndex >= portraitCount)
+        {
+            nextIndex = delta > 0 ? 0 : portraitCount - 1;
+        }
+        else
+        {
+            nextIndex = (selected.PortraitIndex + delta + portraitCount) % portraitCount;
+        }
+
         selected.PortraitIndex = (byte)nextIndex;
         MarkDirty();
         RefreshPortraitPreview(selected);
@@ -543,7 +673,7 @@ internal sealed class MainForm : Form
         _spellPointsGrid.Rows.Clear();
         for (var i = 0; i < 6; i++)
         {
-            _spellPointsGrid.Rows.Add(SpellSchoolNames[i], selected.SpellPointsCurrent[i], selected.SpellPointsMax[i]);
+            _spellPointsGrid.Rows.Add(SpellCatalog.SchoolNames[i], selected.SpellPointsCurrent[i], selected.SpellPointsMax[i]);
         }
     }
 
@@ -563,13 +693,12 @@ internal sealed class MainForm : Form
         {
             var entry = selected.Inventory[i];
             _inventoryGrid.Rows.Add(i, entry.ItemId, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, entry.LoadTenths, entry.Byte4, entry.Byte5, entry.Byte6, entry.Byte7);
-            RefreshInventoryMetadataCells(_inventoryGrid.Rows[_inventoryGrid.Rows.Count - 1]);
+            RefreshInventoryMetadataCells(_inventoryGrid.Rows[_inventoryGrid.Rows.Count - 1], entry.ItemId);
         }
     }
 
-    private void RefreshInventoryMetadataCells(DataGridViewRow row)
+    private void RefreshInventoryMetadataCells(DataGridViewRow row, ushort itemId)
     {
-        var itemId = ParseUShortCell(row.Cells[1].Value);
         if (itemId == 0)
         {
             ClearInventoryMetadataCells(row);
@@ -578,14 +707,8 @@ internal sealed class MainForm : Form
 
         if (_scenarioDatabase == null || !_scenarioDatabase.TryGetItem(itemId, out var item))
         {
+            ClearInventoryMetadataCells(row);
             row.Cells[2].Value = _scenarioDatabase == null ? string.Empty : "(unknown)";
-            row.Cells[3].Value = string.Empty;
-            row.Cells[4].Value = string.Empty;
-            row.Cells[5].Value = string.Empty;
-            row.Cells[6].Value = string.Empty;
-            row.Cells[7].Value = string.Empty;
-            row.Cells[8].Value = string.Empty;
-            row.Cells[9].Value = string.Empty;
             return;
         }
 
@@ -607,6 +730,81 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void RefreshKnownSpells(CharacterRecord selected, bool updateHexText)
+    {
+        var previous = _isUpdatingUi;
+        _isUpdatingUi = true;
+        try
+        {
+            for (var i = 0; i < _knownSpellsList.Items.Count; i++)
+            {
+                _knownSpellsList.SetItemChecked(i, selected.IsSpellKnown(i));
+            }
+
+            if (updateHexText)
+            {
+                _knownSpellsHexTextBox.Text = EditorParsing.ToHex(selected.KnownSpellsBitset);
+                _knownSpellsHexTextBox.BackColor = Color.White;
+            }
+        }
+        finally
+        {
+            _isUpdatingUi = previous;
+        }
+    }
+
+    private void RefreshRawBytesGrid(CharacterRecord selected)
+    {
+        _rawBytesGrid.Rows.Clear();
+        foreach (var region in CharacterRecord.UnknownRegions)
+        {
+            var index = _rawBytesGrid.Rows.Add($"0x{region.Offset:X3}", region.Length, region.Label, EditorParsing.ToHex(selected.ReadBytes(region.Offset, region.Length), spaced: true));
+            _rawBytesGrid.Rows[index].Tag = region;
+        }
+    }
+
+    // ---- Grid validation -------------------------------------------------------------------
+
+    private static Func<object?, string?> NumberRule(uint max)
+    {
+        return value => EditorParsing.TryParseUnsigned(value, max, out _) ? null : $"Enter a whole number from 0 to {max}.";
+    }
+
+    private string? HexRule(object? value)
+    {
+        var row = _rawBytesGrid.CurrentRow;
+        if (row?.Tag is not RecordRegion region)
+        {
+            return null;
+        }
+
+        return EditorParsing.TryParseHexBytes(value?.ToString(), region.Length, out _)
+            ? null
+            : $"Enter exactly {region.Length} bytes as hex ({region.Length * 2} hex digits).";
+    }
+
+    private static void AttachValidation(DataGridView grid, Func<int, Func<object?, string?>?> ruleForColumn)
+    {
+        grid.CellValidating += (_, e) =>
+        {
+            if (!grid.IsCurrentCellInEditMode)
+            {
+                return;
+            }
+
+            var rule = ruleForColumn(e.ColumnIndex);
+            var error = rule?.Invoke(e.FormattedValue);
+            grid.Rows[e.RowIndex].ErrorText = error ?? string.Empty;
+            if (error != null)
+            {
+                e.Cancel = true;
+            }
+        };
+        grid.CellEndEdit += (_, e) => grid.Rows[e.RowIndex].ErrorText = string.Empty;
+    }
+
+    // ---- Applying grid edits ---------------------------------------------------------------
+
     private void ApplySpellPointGrid()
     {
         if (_isUpdatingUi)
@@ -623,8 +821,15 @@ internal sealed class MainForm : Form
         for (var i = 0; i < 6 && i < _spellPointsGrid.Rows.Count; i++)
         {
             var row = _spellPointsGrid.Rows[i];
-            selected.SpellPointsCurrent[i] = ParseUShortCell(row.Cells[1].Value);
-            selected.SpellPointsMax[i] = ParseUShortCell(row.Cells[2].Value);
+            if (EditorParsing.TryParseUnsigned(row.Cells[1].Value, ushort.MaxValue, out var current))
+            {
+                selected.SpellPointsCurrent[i] = (ushort)current;
+            }
+
+            if (EditorParsing.TryParseUnsigned(row.Cells[2].Value, ushort.MaxValue, out var max))
+            {
+                selected.SpellPointsMax[i] = (ushort)max;
+            }
         }
 
         MarkDirty();
@@ -643,30 +848,165 @@ internal sealed class MainForm : Form
             return;
         }
 
-        for (var rowIndex = 0; rowIndex < _skillsGrid.Rows.Count; rowIndex++)
+        foreach (DataGridViewRow row in _skillsGrid.Rows)
         {
-            if (_skillsGrid.Rows[rowIndex].Cells[0].Value is null)
+            if (!EditorParsing.TryParseUnsigned(row.Cells[0].Value, (uint)selected.Skills.Length - 1, out var skillIndex))
             {
                 continue;
             }
 
-            if (!int.TryParse(_skillsGrid.Rows[rowIndex].Cells[0].Value.ToString(), out var skillIndex))
+            if (EditorParsing.TryParseUnsigned(row.Cells[2].Value, byte.MaxValue, out var value))
             {
-                continue;
+                selected.Skills[skillIndex] = (byte)value;
             }
-
-            if (skillIndex < 0 || skillIndex >= selected.Skills.Length)
-            {
-                continue;
-            }
-
-            selected.Skills[skillIndex] = ParseByteCell(_skillsGrid.Rows[rowIndex].Cells[2].Value);
         }
 
         MarkDirty();
     }
 
-    private void ApplyInventoryGrid()
+    private void ApplyInventoryGrid(int rowIndex, int columnIndex)
+    {
+        if (_isUpdatingUi || rowIndex < 0)
+        {
+            return;
+        }
+
+        var selected = GetSelectedRecord();
+        if (selected == null || rowIndex >= selected.Inventory.Length)
+        {
+            return;
+        }
+
+        var row = _inventoryGrid.Rows[rowIndex];
+        var entry = selected.Inventory[rowIndex];
+
+        if (columnIndex == 1)
+        {
+            if (EditorParsing.TryParseUnsigned(row.Cells[1].Value, ushort.MaxValue, out var itemId) && itemId != entry.ItemId)
+            {
+                SetInventoryItem(selected, rowIndex, (ushort)itemId);
+            }
+
+            return;
+        }
+
+        if (EditorParsing.TryParseUnsigned(row.Cells[10].Value, ushort.MaxValue, out var load))
+        {
+            entry.LoadTenths = (ushort)load;
+        }
+
+        if (columnIndex == 10)
+        {
+            SetLoadCellNeedsReview(row, false);
+        }
+
+        if (EditorParsing.TryParseUnsigned(row.Cells[11].Value, byte.MaxValue, out var b4))
+        {
+            entry.Byte4 = (byte)b4;
+        }
+
+        if (EditorParsing.TryParseUnsigned(row.Cells[12].Value, byte.MaxValue, out var b5))
+        {
+            entry.Byte5 = (byte)b5;
+        }
+
+        if (EditorParsing.TryParseUnsigned(row.Cells[13].Value, byte.MaxValue, out var b6))
+        {
+            entry.Byte6 = (byte)b6;
+        }
+
+        if (EditorParsing.TryParseUnsigned(row.Cells[14].Value, byte.MaxValue, out var b7))
+        {
+            entry.Byte7 = (byte)b7;
+        }
+
+        MarkDirty();
+    }
+
+    /// <summary>Sets an inventory entry's item and fills in its load from SCENARIO.DBS when known.</summary>
+    private void SetInventoryItem(CharacterRecord selected, int slot, ushort itemId)
+    {
+        var entry = selected.Inventory[slot];
+        entry.ItemId = itemId;
+        var weightKnown = true;
+        if (itemId == 0)
+        {
+            entry.LoadTenths = 0;
+        }
+        else if (_scenarioDatabase != null && _scenarioDatabase.TryGetItem(itemId, out var item))
+        {
+            entry.LoadTenths = item.WeightTenths;
+        }
+        else
+        {
+            weightKnown = false;
+        }
+
+        var row = _inventoryGrid.Rows[slot];
+        SetLoadCellNeedsReview(row, !weightKnown);
+        if (!weightKnown)
+        {
+            _statusLabel.Text = _scenarioDatabase == null
+                ? $"No SCENARIO.DBS loaded, so slot {slot}'s load was left at {entry.LoadTenths}. Check it."
+                : $"Item {itemId} is not in SCENARIO.DBS, so slot {slot}'s load was left at {entry.LoadTenths}. Check it.";
+        }
+
+        var previous = _isUpdatingUi;
+        _isUpdatingUi = true;
+        try
+        {
+            row.Cells[1].Value = entry.ItemId;
+            row.Cells[10].Value = entry.LoadTenths;
+            RefreshInventoryMetadataCells(row, entry.ItemId);
+        }
+        finally
+        {
+            _isUpdatingUi = previous;
+        }
+
+        MarkDirty();
+    }
+
+    private static void SetLoadCellNeedsReview(DataGridViewRow row, bool needsReview)
+    {
+        var cell = row.Cells[10];
+        cell.Style.BackColor = needsReview ? Color.FromArgb(255, 243, 205) : Color.Empty;
+        cell.ToolTipText = needsReview ? "Weight unknown for this item id: check the load value." : string.Empty;
+    }
+
+    private void PickItemForCurrentInventoryRow()
+    {
+        var selected = GetSelectedRecord();
+        var rowIndex = _inventoryGrid.CurrentRow?.Index ?? -1;
+        if (selected == null || _scenarioDatabase == null || rowIndex < 0 || rowIndex >= selected.Inventory.Length)
+        {
+            MessageBox.Show(this, "Select an inventory row first.", "No row selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var itemId = ItemPickerDialog.Show(this, _scenarioDatabase, selected.Inventory[rowIndex].ItemId);
+        if (itemId.HasValue)
+        {
+            SetInventoryItem(selected, rowIndex, itemId.Value);
+        }
+    }
+
+    private void RecalculateInventoryTotals()
+    {
+        var selected = GetSelectedRecord();
+        if (selected == null)
+        {
+            return;
+        }
+
+        selected.RecalculateInventoryPageCounts();
+        selected.LoadCurrentTenths = (ushort)Math.Min(ushort.MaxValue, selected.ComputeInventoryLoadTenths());
+        MarkDirty();
+        LoadSelectionIntoEditor();
+        _statusLabel.Text = "Load and page counts recalculated (stack quantities are not applied).";
+    }
+
+    private void KnownSpellsListOnItemCheck(object? sender, ItemCheckEventArgs e)
     {
         if (_isUpdatingUi)
         {
@@ -679,17 +1019,17 @@ internal sealed class MainForm : Form
             return;
         }
 
-        for (var i = 0; i < selected.Inventory.Length && i < _inventoryGrid.Rows.Count; i++)
+        selected.SetSpellKnown(e.Index, e.NewValue == CheckState.Checked);
+        var previous = _isUpdatingUi;
+        _isUpdatingUi = true;
+        try
         {
-            var row = _inventoryGrid.Rows[i];
-            var entry = selected.Inventory[i];
-            entry.ItemId = ParseUShortCell(row.Cells[1].Value);
-            entry.LoadTenths = ParseUShortCell(row.Cells[10].Value);
-            entry.Byte4 = ParseByteCell(row.Cells[11].Value);
-            entry.Byte5 = ParseByteCell(row.Cells[12].Value);
-            entry.Byte6 = ParseByteCell(row.Cells[13].Value);
-            entry.Byte7 = ParseByteCell(row.Cells[14].Value);
-            RefreshInventoryMetadataCells(row);
+            _knownSpellsHexTextBox.Text = EditorParsing.ToHex(selected.KnownSpellsBitset);
+            _knownSpellsHexTextBox.BackColor = Color.White;
+        }
+        finally
+        {
+            _isUpdatingUi = previous;
         }
 
         MarkDirty();
@@ -708,24 +1048,50 @@ internal sealed class MainForm : Form
             return;
         }
 
-        var text = _knownSpellsHexTextBox.Text.Trim().Replace(" ", string.Empty);
-        if (text.Length != 24)
+        // Parse into a separate buffer first so a typo never half-applies.
+        if (!EditorParsing.TryParseHexBytes(_knownSpellsHexTextBox.Text, selected.KnownSpellsBitset.Length, out var parsed))
+        {
+            _knownSpellsHexTextBox.BackColor = Color.FromArgb(255, 228, 228);
+            return;
+        }
+
+        _knownSpellsHexTextBox.BackColor = Color.White;
+        if (parsed.SequenceEqual(selected.KnownSpellsBitset))
         {
             return;
         }
 
-        try
-        {
-            for (var i = 0; i < 12; i++)
-            {
-                selected.KnownSpellsBitset[i] = byte.Parse(text.Substring(i * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            }
+        Buffer.BlockCopy(parsed, 0, selected.KnownSpellsBitset, 0, parsed.Length);
+        RefreshKnownSpells(selected, updateHexText: false);
+        MarkDirty();
+    }
 
+    private void ApplyRawBytesRow(int rowIndex)
+    {
+        if (_isUpdatingUi || rowIndex < 0)
+        {
+            return;
+        }
+
+        var selected = GetSelectedRecord();
+        var row = _rawBytesGrid.Rows[rowIndex];
+        if (selected == null || row.Tag is not RecordRegion region)
+        {
+            return;
+        }
+
+        if (!EditorParsing.TryParseHexBytes(row.Cells[3].Value?.ToString(), region.Length, out var bytes))
+        {
+            return;
+        }
+
+        if (!bytes.SequenceEqual(selected.ReadBytes(region.Offset, region.Length)))
+        {
+            selected.WriteUnknownBytes(region.Offset, bytes);
             MarkDirty();
         }
-        catch (FormatException)
-        {
-        }
+
+        row.Cells[3].Value = EditorParsing.ToHex(bytes, spaced: true);
     }
 
     private CharacterRecord? GetSelectedRecord()
@@ -737,6 +1103,8 @@ internal sealed class MainForm : Form
 
         return null;
     }
+
+    // ---- File handling ---------------------------------------------------------------------
 
     private void OpenFile()
     {
@@ -750,45 +1118,57 @@ internal sealed class MainForm : Form
             dialog.Filter = "Wizardry PCFILE (*.dbs)|*.dbs|All files (*.*)|*.*";
             dialog.Title = "Open PCFILE.DBS";
 
-            if (dialog.ShowDialog(this) == DialogResult.OK)
-            {
-                _document = PcfileDocument.Load(dialog.FileName);
-                _currentPath = dialog.FileName;
-                LoadPortraitFiles(Path.GetDirectoryName(dialog.FileName));
-                TryLoadScenarioFromRosterDirectory(Path.GetDirectoryName(dialog.FileName));
-
-                _records.Clear();
-                foreach (var record in _document.Records)
-                {
-                    _records.Add(record);
-                }
-
-                Text = $"Wizardry 6 Character Roster Editor - {Path.GetFileName(_currentPath)}";
-                _hasUnsavedChanges = false;
-                if (_records.Count > 0)
-                {
-                    _grid.Rows[0].Selected = true;
-                    _grid.CurrentCell = _grid.Rows[0].Cells[0];
-                    LoadSelectionIntoEditor();
-                }
-            }
-        }
-    }
-
-    private void OpenScenarioFile()
-    {
-        using (var dialog = new OpenFileDialog())
-        {
-            dialog.Filter = "Wizardry scenario.dbs (*.dbs)|*.dbs|All files (*.*)|*.*";
-            dialog.Title = "Open SCENARIO.DBS";
-            dialog.FileName = "SCENARIO.DBS";
-
             if (dialog.ShowDialog(this) != DialogResult.OK)
             {
                 return;
             }
 
-            LoadScenarioFile(dialog.FileName, showErrors: true);
+            PcfileDocument document;
+            try
+            {
+                document = PcfileDocument.Load(dialog.FileName);
+            }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                MessageBox.Show(this, $"Could not open {Path.GetFileName(dialog.FileName)}:\n\n{ex.Message}", "Open failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            _document = document;
+            _currentPath = dialog.FileName;
+            var directory = Path.GetDirectoryName(dialog.FileName);
+            LoadPortraitFiles(directory);
+
+            _scenarioDatabase = null;
+            _scenarioStatusLabel.Text = "No scenario.dbs found next to this roster.";
+            _pickItemButton.Enabled = false;
+            TryLoadScenarioFromRosterDirectory(directory);
+
+            _records.Clear();
+            foreach (var record in _document.Records)
+            {
+                _records.Add(record);
+            }
+
+            _hasUnsavedChanges = false;
+            UpdateTitle();
+            if (_records.Count > 0)
+            {
+                _grid.CurrentCell = _grid.Rows[0].Cells[0];
+            }
+
+            LoadSelectionIntoEditor();
+
+            if (_document.IsTruncated)
+            {
+                MessageBox.Show(
+                    this,
+                    $"The header declares {_document.SlotCount} slots but the file only holds {_document.Records.Count} complete records. "
+                    + "The incomplete data will be written back unchanged.",
+                    "Truncated roster",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
         }
     }
 
@@ -799,59 +1179,29 @@ internal sealed class MainForm : Form
             return;
         }
 
-        foreach (var candidate in CandidateScenarioPaths(directory!))
+        foreach (var candidateDir in CandidateDataDirectories(directory!))
         {
-            if (File.Exists(candidate) && LoadScenarioFile(candidate, showErrors: false))
+            var path = FindFileCaseInsensitive(candidateDir, "SCENARIO.DBS");
+            if (path == null)
             {
+                continue;
+            }
+
+            try
+            {
+                _scenarioDatabase = ScenarioDatabase.Load(path);
+                _scenarioStatusLabel.Text = $"Loaded {Path.GetFileName(path)} ({_scenarioDatabase.ItemsById.Count} items).";
+                _pickItemButton.Enabled = true;
                 return;
             }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                _scenarioStatusLabel.Text = $"Could not read {Path.GetFileName(path)}: {ex.Message}";
+            }
         }
     }
 
-    private bool LoadScenarioFile(string path, bool showErrors)
-    {
-        try
-        {
-            _scenarioDatabase = ScenarioDatabase.Load(path);
-            _scenarioPath = path;
-            _scenarioStatusLabel.Text = $"Loaded {Path.GetFileName(path)} ({_scenarioDatabase.ItemsById.Count} items).";
-
-            var selected = GetSelectedRecord();
-            if (selected != null)
-            {
-                RefreshInventoryGrid(selected);
-            }
-
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
-        {
-            if (showErrors)
-            {
-                MessageBox.Show(this, $"Could not load scenario.dbs metadata: {ex.Message}", "Scenario load failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-
-            if (string.Equals(_scenarioPath, path, StringComparison.OrdinalIgnoreCase))
-            {
-                _scenarioDatabase = null;
-                _scenarioPath = null;
-                _scenarioStatusLabel.Text = "No scenario.dbs loaded.";
-            }
-
-            return false;
-        }
-    }
-
-    private static System.Collections.Generic.IEnumerable<string> CandidateScenarioPaths(string baseDirectory)
-    {
-        foreach (var candidateDir in CandidateScenarioDirectories(baseDirectory))
-        {
-            yield return Path.Combine(candidateDir, "SCENARIO.DBS");
-            yield return Path.Combine(candidateDir, "scenario.dbs");
-        }
-    }
-
-    private static System.Collections.Generic.IEnumerable<string> CandidateScenarioDirectories(string baseDirectory)
+    private static IEnumerable<string> CandidateDataDirectories(string baseDirectory)
     {
         yield return baseDirectory;
         yield return Path.Combine(baseDirectory, "gamedata");
@@ -863,29 +1213,79 @@ internal sealed class MainForm : Form
         }
     }
 
+    private static string? FindFileCaseInsensitive(string directory, string fileName)
+    {
+        try
+        {
+            if (!Directory.Exists(directory))
+            {
+                return null;
+            }
+
+            var exactPath = Path.Combine(directory, fileName);
+            if (File.Exists(exactPath))
+            {
+                return exactPath;
+            }
+
+            return Directory
+                .EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+                .FirstOrDefault(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            return null;
+        }
+    }
+
     private void LoadPortraitFiles(string? directory)
     {
-        _portraitFramesByFile.Clear();
+        SetPortraitImage(null);
+        DisposePortraitFrames();
         if (string.IsNullOrWhiteSpace(directory))
         {
             return;
         }
 
-        var resolvedDirectory = directory!;
-        LoadPortraitFile(resolvedDirectory, "WPORT1.EGA");
-        LoadPortraitFile(resolvedDirectory, "WPORT2.EGA");
-        LoadPortraitFile(resolvedDirectory, "WPORT3.EGA");
+        foreach (var fileName in new[] { "WPORT1.EGA", "WPORT2.EGA", "WPORT3.EGA" })
+        {
+            LoadPortraitFile(directory!, fileName);
+        }
+    }
+
+    private void DisposePortraitFrames()
+    {
+        foreach (var frames in _portraitFramesByFile.Values)
+        {
+            foreach (var frame in frames)
+            {
+                frame.Dispose();
+            }
+        }
+
+        _portraitFramesByFile.Clear();
     }
 
     private void LoadPortraitFile(string directory, string fileName)
     {
-        var path = FindPortraitFile(directory, fileName);
+        var path = CandidateDataDirectories(directory)
+            .Select(candidate => FindFileCaseInsensitive(candidate, fileName))
+            .FirstOrDefault(found => found != null);
         if (path == null)
         {
             return;
         }
 
-        var bytes = File.ReadAllBytes(path);
+        byte[] bytes;
+        try
+        {
+            bytes = File.ReadAllBytes(path);
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            return;
+        }
+
         if (bytes.Length < 14 * 288)
         {
             return;
@@ -900,42 +1300,610 @@ internal sealed class MainForm : Form
         _portraitFramesByFile[fileName] = frames;
     }
 
-    private static string? FindPortraitFile(string baseDirectory, string fileName)
+    private static bool IsFileError(Exception ex)
     {
-        foreach (var candidateDir in CandidatePortraitDirectories(baseDirectory))
+        return ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException
+            || ex is NotSupportedException || ex is ArgumentException || ex is System.Security.SecurityException;
+    }
+
+    private bool SaveFile(bool forceChoosePath, bool showSuccessMessage)
+    {
+        if (_document == null)
         {
-            if (!Directory.Exists(candidateDir))
-            {
-                continue;
-            }
+            MessageBox.Show(this, "Load a file first.", "No document", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
 
-            var exactPath = Path.Combine(candidateDir, fileName);
-            if (File.Exists(exactPath))
-            {
-                return exactPath;
-            }
+        if (!CommitPendingEdits())
+        {
+            MessageBox.Show(this, "Fix the highlighted cell before saving.", "Invalid value", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
 
-            var match = Directory
-                .EnumerateFiles(candidateDir, "*", SearchOption.TopDirectoryOnly)
-                .FirstOrDefault(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase));
-            if (match != null)
+        if (!ConfirmValidationWarnings())
+        {
+            return false;
+        }
+
+        var outputPath = _currentPath;
+        if (forceChoosePath || string.IsNullOrWhiteSpace(outputPath))
+        {
+            using (var dialog = new SaveFileDialog())
             {
-                return match;
+                dialog.Filter = "Wizardry PCFILE (*.dbs)|*.dbs|All files (*.*)|*.*";
+                dialog.Title = "Save PCFILE.DBS";
+                dialog.FileName = Path.GetFileName(outputPath) ?? "PCFILE.DBS";
+
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    return false;
+                }
+
+                outputPath = dialog.FileName;
             }
         }
 
-        return null;
+        _document.Records.Clear();
+        _document.Records.AddRange(_records);
+
+        var backupPath = outputPath + ".bak";
+        var replacedExistingFile = File.Exists(outputPath);
+        try
+        {
+            _document.Save(outputPath!, backupPath);
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            MessageBox.Show(
+                this,
+                $"Could not save {Path.GetFileName(outputPath)}:\n\n{ex.Message}\n\nThe original file was not changed.",
+                "Save failed",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return false;
+        }
+
+        _currentPath = outputPath;
+        _hasUnsavedChanges = false;
+        UpdateTitle();
+
+        if (showSuccessMessage)
+        {
+            _statusLabel.Text = replacedExistingFile
+                ? $"Saved. Previous version kept as {Path.GetFileName(backupPath)}."
+                : "Saved.";
+        }
+
+        return true;
     }
 
-    private static System.Collections.Generic.IEnumerable<string> CandidatePortraitDirectories(string baseDirectory)
+    private bool CommitPendingEdits()
     {
-        yield return baseDirectory;
-        yield return Path.Combine(baseDirectory, "gamedata");
-
-        if (Directory.GetParent(baseDirectory)?.FullName is string parent && !string.IsNullOrWhiteSpace(parent))
+        foreach (var grid in new[] { _spellPointsGrid, _skillsGrid, _inventoryGrid, _rawBytesGrid })
         {
-            yield return parent;
-            yield return Path.Combine(parent, "gamedata");
+            if (grid.IsCurrentCellInEditMode && !grid.EndEdit())
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool ConfirmValidationWarnings()
+    {
+        var warnings = _records
+            .Where(record => record.IsActive)
+            .SelectMany(record => record.GetNewValidationWarnings().Select(warning => $"Slot {record.SlotIndex} ({record.Name}): {warning}"))
+            .ToList();
+        if (warnings.Count == 0)
+        {
+            return true;
+        }
+
+        var text = new StringBuilder("These values look unusual for the game:\n\n");
+        foreach (var warning in warnings.Take(20))
+        {
+            text.AppendLine("- " + warning);
+        }
+
+        if (warnings.Count > 20)
+        {
+            text.AppendLine($"... and {warnings.Count - 20} more.");
+        }
+
+        text.AppendLine();
+        text.Append("Save anyway?");
+        return MessageBox.Show(this, text.ToString(), "Check values", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+    }
+
+    // ---- Slot operations -------------------------------------------------------------------
+
+    private void DeleteSelectedCharacter()
+    {
+        var selected = GetSelectedRecord();
+        if (selected == null)
+        {
+            MessageBox.Show(this, "Select a character slot first.", "No selection", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (!selected.IsActive)
+        {
+            MessageBox.Show(this, "This slot is already empty.", "Nothing to delete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var confirmation = MessageBox.Show(
+            this,
+            $"Delete character in slot {selected.SlotIndex} ({selected.Name})?",
+            "Confirm deletion",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
+
+        if (confirmation != DialogResult.Yes)
+        {
+            return;
+        }
+
+        selected.Clear();
+        MarkDirty();
+        LoadSelectionIntoEditor();
+        _grid.Refresh();
+    }
+
+    private void DuplicateSelectedCharacter()
+    {
+        var selected = GetSelectedRecord();
+        if (selected == null || !selected.IsActive)
+        {
+            MessageBox.Show(this, "Select a character to duplicate.", "No character selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var targetIndex = -1;
+        for (var i = 0; i < _records.Count; i++)
+        {
+            if (!_records[i].IsActive)
+            {
+                targetIndex = i;
+                break;
+            }
+        }
+
+        if (targetIndex < 0)
+        {
+            MessageBox.Show(this, "There is no empty slot. Delete a character first.", "Roster full", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        _records[targetIndex] = selected.CloneToSlot(targetIndex);
+        MarkDirty();
+        SelectSlot(targetIndex);
+        _statusLabel.Text = $"Copied {selected.Name} to slot {targetIndex}. Rename the copy before using it in the game.";
+    }
+
+    private void MoveSelectedCharacter(int delta)
+    {
+        var selected = GetSelectedRecord();
+        if (selected == null)
+        {
+            return;
+        }
+
+        var index = _records.IndexOf(selected);
+        var targetIndex = index + delta;
+        if (index < 0 || targetIndex < 0 || targetIndex >= _records.Count)
+        {
+            return;
+        }
+
+        if (!_slotMoveConfirmed)
+        {
+            var answer = MessageBox.Show(
+                this,
+                "Moving characters changes their slot numbers. Saved games may refer to party members by slot, "
+                + "so only reorder a roster that is not part of an active party.\n\nContinue?",
+                "Reorder slots",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (answer != DialogResult.Yes)
+            {
+                return;
+            }
+
+            _slotMoveConfirmed = true;
+        }
+
+        var other = _records[targetIndex];
+        other.SlotIndex = index;
+        selected.SlotIndex = targetIndex;
+        _records[index] = other;
+        _records[targetIndex] = selected;
+        MarkDirty();
+        SelectSlot(targetIndex);
+    }
+
+    private void ImportCharacter()
+    {
+        var selected = GetSelectedRecord();
+        if (selected == null || _document == null)
+        {
+            MessageBox.Show(this, "Open a roster and select the slot to import into.", "No slot selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (selected.IsActive
+            && MessageBox.Show(this, $"Replace {selected.Name} in slot {selected.SlotIndex}?", "Replace character", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        using (var dialog = new OpenFileDialog { Filter = CharacterFileFilter, Title = "Import character" })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                return;
+            }
+
+            CharacterRecord imported;
+            try
+            {
+                var bytes = File.ReadAllBytes(dialog.FileName);
+                if (bytes.Length != CharacterRecord.RecordSize && bytes.Length != _document.RecordSize)
+                {
+                    throw new InvalidDataException($"A character file must be exactly {CharacterRecord.RecordSize} bytes (this one is {bytes.Length}).");
+                }
+
+                if (bytes.Length < _document.RecordSize)
+                {
+                    Array.Resize(ref bytes, _document.RecordSize);
+                }
+
+                imported = CharacterRecord.FromBytes(selected.SlotIndex, bytes);
+            }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                MessageBox.Show(this, $"Could not import character:\n\n{ex.Message}", "Import failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            var index = _records.IndexOf(selected);
+            _records[index] = imported;
+            MarkDirty();
+            SelectSlot(index);
+        }
+    }
+
+    private void ExportCharacter()
+    {
+        var selected = GetSelectedRecord();
+        if (selected == null || !selected.IsActive || _document == null)
+        {
+            MessageBox.Show(this, "Select a character to export.", "No character selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using (var dialog = new SaveFileDialog { Filter = CharacterFileFilter, Title = "Export character", FileName = ToSafeFileName(selected.Name) + ".w6char" })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                return;
+            }
+
+            try
+            {
+                File.WriteAllBytes(dialog.FileName, selected.ToBytes(_document.RecordSize));
+                _statusLabel.Text = $"Exported {selected.Name} to {Path.GetFileName(dialog.FileName)}.";
+            }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                MessageBox.Show(this, $"Could not export character:\n\n{ex.Message}", "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+    }
+
+    private static string ToSafeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var safe = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+        return safe.Length == 0 ? "character" : safe;
+    }
+
+    private void SelectSlot(int index)
+    {
+        _grid.Refresh();
+        if (index >= 0 && index < _grid.Rows.Count)
+        {
+            _grid.CurrentCell = _grid.Rows[index].Cells[0];
+        }
+
+        LoadSelectionIntoEditor();
+    }
+
+    // ---- Dirty state -----------------------------------------------------------------------
+
+    private void MarkDirty()
+    {
+        if (!_hasUnsavedChanges)
+        {
+            _hasUnsavedChanges = true;
+            UpdateTitle();
+        }
+    }
+
+    private void UpdateTitle()
+    {
+        const string appName = "Wizardry 6 Character Roster Editor";
+        Text = _currentPath == null
+            ? appName
+            : $"{appName} - {Path.GetFileName(_currentPath)}{(_hasUnsavedChanges ? " *" : string.Empty)}";
+    }
+
+    private bool ConfirmCloseWithUnsavedChanges()
+    {
+        if (!_hasUnsavedChanges)
+        {
+            return true;
+        }
+
+        var result = MessageBox.Show(
+            this,
+            "You have unsaved changes. Save before closing?",
+            "Unsaved changes",
+            MessageBoxButtons.YesNoCancel,
+            MessageBoxIcon.Warning);
+
+        if (result == DialogResult.Cancel)
+        {
+            return false;
+        }
+
+        if (result == DialogResult.Yes)
+        {
+            return SaveFile(false, false);
+        }
+
+        return true;
+    }
+
+    // ---- UI helpers ------------------------------------------------------------------------
+
+    private Button CreateButton(string text, EventHandler onClick)
+    {
+        var button = new Button
+        {
+            Text = text,
+            Height = 34,
+            AutoSize = true,
+            MinimumSize = new Size(90, 34),
+            Padding = new Padding(6, 0, 6, 0),
+            FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(0, 0, 8, 0),
+        };
+        button.FlatAppearance.BorderSize = 1;
+        button.Click += onClick;
+        return button;
+    }
+
+    private NumericUpDown ConfigureNumeric(NumericUpDown control, decimal min, decimal max)
+    {
+        control.Minimum = min;
+        control.Maximum = max;
+        control.Width = 180;
+        return control;
+    }
+
+    private void AddEditorRow(TableLayoutPanel layout, int row, string labelText, Control control)
+    {
+        if (layout.RowStyles.Count <= row)
+        {
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
+
+        var label = new Label { Text = labelText, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 6, 8, 6) };
+
+        control.Dock = DockStyle.Left;
+        control.Margin = new Padding(0, 4, 0, 4);
+
+        layout.Controls.Add(label, 0, row);
+        layout.Controls.Add(control, 1, row);
+    }
+
+    private void PopulateCombo(ComboBox combo, IReadOnlyDictionary<byte, string> values)
+    {
+        combo.DropDownStyle = ComboBoxStyle.DropDownList;
+        combo.Width = 180;
+        combo.Items.Clear();
+
+        foreach (var kvp in values.OrderBy(k => k.Key))
+        {
+            combo.Items.Add(new ComboItem(kvp.Key, kvp.Value, isUnknown: false));
+        }
+
+        if (combo.Items.Count > 0)
+        {
+            combo.SelectedIndex = 0;
+        }
+    }
+
+    private static void SelectComboByKey(ComboBox combo, byte key)
+    {
+        // Drop "Unknown (n)" placeholders left over from other characters so they cannot be picked for this one.
+        for (var i = combo.Items.Count - 1; i >= 0; i--)
+        {
+            if (combo.Items[i] is ComboItem stale && stale.IsUnknown && stale.Key != key)
+            {
+                combo.Items.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is ComboItem item && item.Key == key)
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+
+        combo.Items.Add(new ComboItem(key, $"Unknown ({key})", isUnknown: true));
+        combo.SelectedIndex = combo.Items.Count - 1;
+    }
+
+    private static void SetNumericValue(NumericUpDown numeric, decimal value)
+    {
+        if (value < numeric.Minimum)
+        {
+            numeric.Value = numeric.Minimum;
+            return;
+        }
+
+        if (value > numeric.Maximum)
+        {
+            numeric.Value = numeric.Maximum;
+            return;
+        }
+
+        numeric.Value = value;
+    }
+
+    private static string GetSkillLabel(int index)
+    {
+        switch (index)
+        {
+            case 0: return "wand_and_dagger";
+            case 1: return "sword";
+            case 2: return "axe";
+            case 3: return "mace_and_flail";
+            case 4: return "pole_and_staff";
+            case 5: return "throwing";
+            case 6: return "sling";
+            case 7: return "bow";
+            case 8: return "shield";
+            case 9: return "hands_and_feet";
+            case 11: return "artifacts";
+            case 12: return "music";
+            case 13: return "oratory";
+            case 14: return "legerdemain";
+            case 15: return "skulduggery";
+            case 16: return "ninjutsu";
+            case 22: return "scouting";
+            case 23: return "mythology";
+            case 24: return "scribe";
+            case 25: return "alchemy";
+            case 26: return "theology";
+            case 27: return "theosophy";
+            case 28: return "thaumaturgy";
+            case 29: return "kirijutsu";
+            default: return "unknown";
+        }
+    }
+
+    private void GridOnCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (_grid.Rows[e.RowIndex].DataBoundItem is not CharacterRecord record)
+        {
+            return;
+        }
+
+        if (_grid.Columns[e.ColumnIndex].Name == "RaceDisplay")
+        {
+            e.Value = record.GetRaceDisplayName();
+            e.FormattingApplied = true;
+        }
+        else if (_grid.Columns[e.ColumnIndex].Name == "ClassDisplay")
+        {
+            e.Value = record.GetClassDisplayName();
+            e.FormattingApplied = true;
+        }
+    }
+
+    private static void ConfigureTableGrid(DataGridView grid)
+    {
+        grid.Dock = DockStyle.Fill;
+        grid.AllowUserToAddRows = false;
+        grid.AllowUserToDeleteRows = false;
+        grid.RowHeadersVisible = false;
+        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+    }
+
+    private void ApplyStyle()
+    {
+        Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        BackColor = Color.FromArgb(245, 247, 250);
+        ForeColor = Color.FromArgb(33, 37, 41);
+        ApplyControlStyle(Controls);
+
+        StyleGrid(_grid);
+        StyleGrid(_spellPointsGrid);
+        StyleGrid(_skillsGrid);
+        StyleGrid(_inventoryGrid);
+        StyleGrid(_rawBytesGrid);
+    }
+
+    private void StyleGrid(DataGridView grid)
+    {
+        grid.BackgroundColor = Color.White;
+        grid.BorderStyle = BorderStyle.None;
+        grid.DefaultCellStyle.BackColor = Color.White;
+        grid.DefaultCellStyle.ForeColor = ForeColor;
+        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(220, 236, 255);
+        grid.DefaultCellStyle.SelectionForeColor = Color.FromArgb(20, 52, 100);
+        grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(235, 240, 246);
+        grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(47, 62, 79);
+        grid.ColumnHeadersDefaultCellStyle.Font = new Font(Font, FontStyle.Bold);
+        grid.ColumnHeadersHeight = 34;
+        grid.EnableHeadersVisualStyles = false;
+        grid.GridColor = Color.FromArgb(220, 227, 234);
+    }
+
+    private void ApplyControlStyle(Control.ControlCollection controls)
+    {
+        foreach (Control control in controls)
+        {
+            switch (control)
+            {
+                case Button button:
+                    button.BackColor = Color.FromArgb(42, 120, 228);
+                    button.ForeColor = Color.White;
+                    button.FlatAppearance.BorderColor = Color.FromArgb(29, 95, 184);
+                    break;
+                case TextBox textBox:
+                    textBox.BackColor = Color.White;
+                    textBox.ForeColor = Color.FromArgb(33, 37, 41);
+                    textBox.BorderStyle = BorderStyle.FixedSingle;
+                    break;
+                case NumericUpDown numeric:
+                    numeric.BackColor = Color.White;
+                    numeric.ForeColor = Color.FromArgb(33, 37, 41);
+                    break;
+                case ComboBox combo:
+                    combo.BackColor = Color.White;
+                    combo.ForeColor = Color.FromArgb(33, 37, 41);
+                    break;
+                case TabControl tabs:
+                    tabs.BackColor = Color.FromArgb(245, 247, 250);
+                    tabs.ForeColor = Color.FromArgb(33, 37, 41);
+                    break;
+                case TabPage page:
+                    page.BackColor = Color.FromArgb(245, 247, 250);
+                    page.ForeColor = Color.FromArgb(33, 37, 41);
+                    break;
+                case FlowLayoutPanel flowPanel:
+                    flowPanel.BackColor = Color.FromArgb(245, 247, 250);
+                    flowPanel.ForeColor = Color.FromArgb(33, 37, 41);
+                    break;
+                case Panel panel:
+                    panel.BackColor = Color.FromArgb(245, 247, 250);
+                    break;
+                case Label label:
+                    label.ForeColor = Color.FromArgb(52, 58, 64);
+                    break;
+            }
+
+            ApplyControlStyle(control.Controls);
         }
     }
 
@@ -1048,358 +2016,20 @@ internal sealed class MainForm : Form
         return null;
     }
 
-    private bool SaveFile(bool forceChoosePath)
-    {
-        if (_document == null)
-        {
-            MessageBox.Show(this, "Load a file first.", "No document", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return false;
-        }
-
-        var outputPath = _currentPath;
-        if (forceChoosePath || string.IsNullOrWhiteSpace(outputPath))
-        {
-            using (var dialog = new SaveFileDialog())
-            {
-                dialog.Filter = "Wizardry PCFILE (*.dbs)|*.dbs|All files (*.*)|*.*";
-                dialog.Title = "Save PCFILE.DBS";
-                dialog.FileName = Path.GetFileName(outputPath) ?? "PCFILE.DBS";
-
-                if (dialog.ShowDialog(this) != DialogResult.OK)
-                {
-                    return false;
-                }
-
-                outputPath = dialog.FileName;
-            }
-        }
-
-        _document.Records.Clear();
-        foreach (var record in _records)
-        {
-            _document.Records.Add(record);
-        }
-
-        _document.Save(outputPath!);
-        _currentPath = outputPath;
-        _hasUnsavedChanges = false;
-
-        MessageBox.Show(this, "Roster saved successfully.", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        return true;
-    }
-
-    private void DeleteSelectedCharacter()
-    {
-        var selected = GetSelectedRecord();
-        if (selected == null)
-        {
-            MessageBox.Show(this, "Select a character slot first.", "No selection", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        if (!selected.IsActive)
-        {
-            MessageBox.Show(this, "This slot is already empty.", "Nothing to delete", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        var confirmation = MessageBox.Show(
-            this,
-            $"Delete character in slot {selected.SlotIndex} ({selected.Name})?",
-            "Confirm deletion",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning);
-
-        if (confirmation != DialogResult.Yes)
-        {
-            return;
-        }
-
-        selected.Clear();
-        MarkDirty();
-        LoadSelectionIntoEditor();
-        _grid.Refresh();
-    }
-
-    private void MarkDirty()
-    {
-        _hasUnsavedChanges = true;
-    }
-
-    private bool ConfirmCloseWithUnsavedChanges()
-    {
-        if (!_hasUnsavedChanges)
-        {
-            return true;
-        }
-
-        var result = MessageBox.Show(
-            this,
-            "You have unsaved changes. Save before closing?",
-            "Unsaved changes",
-            MessageBoxButtons.YesNoCancel,
-            MessageBoxIcon.Warning);
-
-        if (result == DialogResult.Cancel)
-        {
-            return false;
-        }
-
-        if (result == DialogResult.Yes)
-        {
-            return SaveFile(false);
-        }
-
-        return true;
-    }
-
-    private Button CreateButton(string text, EventHandler onClick)
-    {
-        var button = new Button
-        {
-            Text = text,
-            Height = 34,
-            Width = 150,
-            FlatStyle = FlatStyle.Flat,
-            Margin = new Padding(0, 0, 12, 0),
-        };
-        button.FlatAppearance.BorderSize = 1;
-        button.Click += onClick;
-        return button;
-    }
-
-    private NumericUpDown ConfigureNumeric(NumericUpDown control, decimal min, decimal max)
-    {
-        control.Minimum = min;
-        control.Maximum = max;
-        control.Width = 180;
-        return control;
-    }
-
-    private void AddEditorRow(TableLayoutPanel layout, int row, string labelText, Control control)
-    {
-        if (layout.RowStyles.Count <= row)
-        {
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        }
-
-        var label = new Label { Text = labelText, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 6, 8, 6) };
-
-        control.Dock = DockStyle.Left;
-        control.Margin = new Padding(0, 4, 0, 4);
-
-        layout.Controls.Add(label, 0, row);
-        layout.Controls.Add(control, 1, row);
-    }
-
-    private void PopulateCombo(ComboBox combo, System.Collections.Generic.IReadOnlyDictionary<byte, string> values)
-    {
-        combo.DropDownStyle = ComboBoxStyle.DropDownList;
-        combo.Width = 180;
-        combo.Items.Clear();
-
-        foreach (var kvp in values.OrderBy(k => k.Key))
-        {
-            combo.Items.Add(new ComboItem(kvp.Key, kvp.Value));
-        }
-
-        if (combo.Items.Count > 0)
-        {
-            combo.SelectedIndex = 0;
-        }
-    }
-
-    private static void SelectComboByKey(ComboBox combo, byte key)
-    {
-        for (var i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is ComboItem item && item.Key == key)
-            {
-                combo.SelectedIndex = i;
-                return;
-            }
-        }
-
-        combo.Items.Add(new ComboItem(key, $"Unknown ({key})"));
-        combo.SelectedIndex = combo.Items.Count - 1;
-    }
-
-    private static void SetNumericValue(NumericUpDown numeric, decimal value)
-    {
-        if (value < numeric.Minimum)
-        {
-            numeric.Value = numeric.Minimum;
-            return;
-        }
-
-        if (value > numeric.Maximum)
-        {
-            numeric.Value = numeric.Maximum;
-            return;
-        }
-
-        numeric.Value = value;
-    }
-
-    private static ushort ParseUShortCell(object? value)
-    {
-        return ushort.TryParse(value?.ToString(), out var parsed) ? parsed : (ushort)0;
-    }
-
-    private static byte ParseByteCell(object? value)
-    {
-        return byte.TryParse(value?.ToString(), out var parsed) ? parsed : (byte)0;
-    }
-
-    private static string GetSkillLabel(int index)
-    {
-        switch (index)
-        {
-            case 0: return "wand_and_dagger";
-            case 1: return "sword";
-            case 2: return "axe";
-            case 3: return "mace_and_flail";
-            case 4: return "pole_and_staff";
-            case 5: return "throwing";
-            case 6: return "sling";
-            case 7: return "bow";
-            case 8: return "shield";
-            case 9: return "hands_and_feet";
-            case 11: return "artifacts";
-            case 12: return "music";
-            case 13: return "oratory";
-            case 14: return "legerdemain";
-            case 15: return "skulduggery";
-            case 16: return "ninjutsu";
-            case 22: return "scouting";
-            case 23: return "mythology";
-            case 24: return "scribe";
-            case 25: return "alchemy";
-            case 26: return "theology";
-            case 27: return "theosophy";
-            case 28: return "thaumaturgy";
-            case 29: return "kirijutsu";
-            default: return "unknown";
-        }
-    }
-
-    private void GridOnCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
-    {
-        if (_grid.Rows[e.RowIndex].DataBoundItem is not CharacterRecord record)
-        {
-            return;
-        }
-
-        if (_grid.Columns[e.ColumnIndex].Name == "RaceDisplay")
-        {
-            e.Value = record.GetRaceDisplayName();
-            e.FormattingApplied = true;
-        }
-        else if (_grid.Columns[e.ColumnIndex].Name == "ClassDisplay")
-        {
-            e.Value = record.GetClassDisplayName();
-            e.FormattingApplied = true;
-        }
-    }
-
-    private static void ConfigureTableGrid(DataGridView grid)
-    {
-        grid.Dock = DockStyle.Fill;
-        grid.AllowUserToAddRows = false;
-        grid.AllowUserToDeleteRows = false;
-        grid.RowHeadersVisible = false;
-        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-    }
-
-    private void ApplyStyle()
-    {
-        Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
-        BackColor = Color.FromArgb(245, 247, 250);
-        ForeColor = Color.FromArgb(33, 37, 41);
-        ApplyControlStyle(Controls);
-
-        StyleGrid(_grid);
-        StyleGrid(_spellPointsGrid);
-        StyleGrid(_skillsGrid);
-        StyleGrid(_inventoryGrid);
-    }
-
-    private void StyleGrid(DataGridView grid)
-    {
-        grid.BackgroundColor = Color.White;
-        grid.BorderStyle = BorderStyle.None;
-        grid.DefaultCellStyle.BackColor = Color.White;
-        grid.DefaultCellStyle.ForeColor = ForeColor;
-        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(220, 236, 255);
-        grid.DefaultCellStyle.SelectionForeColor = Color.FromArgb(20, 52, 100);
-        grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
-        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(235, 240, 246);
-        grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(47, 62, 79);
-        grid.ColumnHeadersDefaultCellStyle.Font = new Font(Font, FontStyle.Bold);
-        grid.ColumnHeadersHeight = 34;
-        grid.EnableHeadersVisualStyles = false;
-        grid.GridColor = Color.FromArgb(220, 227, 234);
-    }
-
-    private void ApplyControlStyle(Control.ControlCollection controls)
-    {
-        foreach (Control control in controls)
-        {
-            switch (control)
-            {
-                case Button button:
-                    button.BackColor = Color.FromArgb(42, 120, 228);
-                    button.ForeColor = Color.White;
-                    button.FlatAppearance.BorderColor = Color.FromArgb(29, 95, 184);
-                    break;
-                case TextBox textBox:
-                    textBox.BackColor = Color.White;
-                    textBox.ForeColor = Color.FromArgb(33, 37, 41);
-                    textBox.BorderStyle = BorderStyle.FixedSingle;
-                    break;
-                case NumericUpDown numeric:
-                    numeric.BackColor = Color.White;
-                    numeric.ForeColor = Color.FromArgb(33, 37, 41);
-                    break;
-                case ComboBox combo:
-                    combo.BackColor = Color.White;
-                    combo.ForeColor = Color.FromArgb(33, 37, 41);
-                    break;
-                case TabControl tabs:
-                    tabs.BackColor = Color.FromArgb(245, 247, 250);
-                    tabs.ForeColor = Color.FromArgb(33, 37, 41);
-                    break;
-                case TabPage page:
-                    page.BackColor = Color.FromArgb(245, 247, 250);
-                    page.ForeColor = Color.FromArgb(33, 37, 41);
-                    break;
-                case FlowLayoutPanel flowPanel:
-                    flowPanel.BackColor = Color.FromArgb(245, 247, 250);
-                    flowPanel.ForeColor = Color.FromArgb(33, 37, 41);
-                    break;
-                case Panel panel:
-                    panel.BackColor = Color.FromArgb(245, 247, 250);
-                    break;
-                case Label label:
-                    label.ForeColor = Color.FromArgb(52, 58, 64);
-                    break;
-            }
-
-            ApplyControlStyle(control.Controls);
-        }
-    }
-
     private sealed class ComboItem
     {
-        public ComboItem(byte key, string value)
+        public ComboItem(byte key, string value, bool isUnknown)
         {
             Key = key;
             Value = value;
+            IsUnknown = isUnknown;
         }
 
         public byte Key { get; }
 
         public string Value { get; }
+
+        public bool IsUnknown { get; }
 
         public override string ToString() => Value;
     }
