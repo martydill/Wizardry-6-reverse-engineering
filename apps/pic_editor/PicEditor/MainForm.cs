@@ -18,8 +18,9 @@ internal sealed class MainForm : Form
     private readonly CheckBox _showGridCheckBox = new CheckBox();
     private readonly Label _statusLabel = new Label();
 
-    private readonly List<Stack<byte[]>> _undoStacks = new List<Stack<byte[]>>();
-    private readonly List<Stack<byte[]>> _redoStacks = new List<Stack<byte[]>>();
+    // Whole-frame snapshots (size, pixels and empty-slot flag): a paste into an empty slot changes its size.
+    private readonly List<Stack<IndexedFrame>> _undoStacks = new List<Stack<IndexedFrame>>();
+    private readonly List<Stack<IndexedFrame>> _redoStacks = new List<Stack<IndexedFrame>>();
 
     private SpriteDocument? _document;
     private int _currentFrameIndex;
@@ -251,8 +252,8 @@ internal sealed class MainForm : Form
             _redoStacks.Clear();
             foreach (var _ in _document.Frames)
             {
-                _undoStacks.Add(new Stack<byte[]>());
-                _redoStacks.Add(new Stack<byte[]>());
+                _undoStacks.Add(new Stack<IndexedFrame>());
+                _redoStacks.Add(new Stack<IndexedFrame>());
             }
 
             ReloadFrameList();
@@ -320,14 +321,34 @@ internal sealed class MainForm : Form
 
         for (var i = 0; i < _document.Frames.Count; i++)
         {
-            var frame = _document.Frames[i];
-            _frameList.Items.Add($"Frame {i} ({frame.Width}x{frame.Height})");
+            _frameList.Items.Add(FrameLabel(i, _document.Frames[i]));
         }
 
         if (_frameList.Items.Count > 0)
         {
             _frameList.SelectedItem = _frameList.Items[_currentFrameIndex];
         }
+    }
+
+    // 1-based, as the game numbers PIC frames (frame N = record N-1).
+    private static string FrameLabel(int index, IndexedFrame frame) => frame.IsEmptySlot
+        ? $"Frame {index + 1} (empty)"
+        : $"Frame {index + 1} ({frame.Width}x{frame.Height})";
+
+    /// <summary>
+    /// Redraws after the current frame's content changed; when its list label changed too (an empty
+    /// slot filled or emptied, or a new size), rebuilds the frame list and strip as well.
+    /// </summary>
+    private void RefreshAfterFrameChange(string labelBefore)
+    {
+        var frame = CurrentFrame();
+        if (frame != null && FrameLabel(_currentFrameIndex, frame) != labelBefore)
+        {
+            ReloadFrameList();
+            ReloadFrameStrip();
+        }
+
+        Redraw();
     }
 
     private void ReloadFrameStrip()
@@ -438,6 +459,17 @@ internal sealed class MainForm : Form
 
     private bool CanModifyFrameCount() => _document != null && _document.Kind == "pic";
 
+    private bool CanAddFrame()
+    {
+        if (_document == null || _document.Frames.Count < ImageFormats.MaxPicFrames)
+        {
+            return true;
+        }
+
+        MessageBox.Show(this, $"A PIC file holds at most {ImageFormats.MaxPicFrames} frames.", "Frame limit", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        return false;
+    }
+
     private void CopyFrame()
     {
         var frame = CurrentFrame();
@@ -447,7 +479,7 @@ internal sealed class MainForm : Form
         }
 
         _copiedFrame = FrameEditingService.Copy(frame);
-        _statusLabel.Text = $"Copied frame {_currentFrameIndex}.";
+        _statusLabel.Text = $"Copied frame {_currentFrameIndex + 1}.";
     }
 
     private void PasteFrame()
@@ -458,27 +490,31 @@ internal sealed class MainForm : Form
             return;
         }
 
+        // Snapshot before pasting so Undo restores the frame the paste replaced.
+        var before = frame.Clone();
+        var labelBefore = FrameLabel(_currentFrameIndex, frame);
         if (!FrameEditingService.Paste(frame, _copiedFrame))
         {
             MessageBox.Show(this, "Copied frame dimensions do not match current frame.", "Paste failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        PushUndo();
-        Redraw();
+        _undoStacks[_currentFrameIndex].Push(before);
+        _redoStacks[_currentFrameIndex].Clear();
+        RefreshAfterFrameChange(labelBefore);
     }
 
     private void DuplicateFrame()
     {
         var frame = CurrentFrame();
-        if (frame == null || _document == null || !CanModifyFrameCount())
+        if (frame == null || _document == null || !CanModifyFrameCount() || !CanAddFrame())
         {
             return;
         }
 
         var insertIndex = FrameEditingService.Duplicate(_document.Frames, _currentFrameIndex);
-        _undoStacks.Insert(insertIndex, new Stack<byte[]>());
-        _redoStacks.Insert(insertIndex, new Stack<byte[]>());
+        _undoStacks.Insert(insertIndex, new Stack<IndexedFrame>());
+        _redoStacks.Insert(insertIndex, new Stack<IndexedFrame>());
         _currentFrameIndex = insertIndex;
         ReloadFrameList();
         ReloadFrameStrip();
@@ -488,14 +524,14 @@ internal sealed class MainForm : Form
     private void InsertBlankFrameAfter()
     {
         var frame = CurrentFrame();
-        if (frame == null || _document == null || !CanModifyFrameCount())
+        if (frame == null || _document == null || !CanModifyFrameCount() || !CanAddFrame())
         {
             return;
         }
 
         var insertIndex = FrameEditingService.InsertBlankAfter(_document.Frames, _currentFrameIndex);
-        _undoStacks.Insert(insertIndex, new Stack<byte[]>());
-        _redoStacks.Insert(insertIndex, new Stack<byte[]>());
+        _undoStacks.Insert(insertIndex, new Stack<IndexedFrame>());
+        _redoStacks.Insert(insertIndex, new Stack<IndexedFrame>());
         _currentFrameIndex = insertIndex;
         ReloadFrameList();
         ReloadFrameStrip();
@@ -578,6 +614,15 @@ internal sealed class MainForm : Form
         }
 
         frame.Pixels[pixelIndex] = selectedColor;
+        if (frame.IsEmptySlot)
+        {
+            // Painting an empty slot makes it a real frame; its list label changes.
+            var labelBefore = FrameLabel(_currentFrameIndex, frame);
+            frame.IsEmptySlot = false;
+            RefreshAfterFrameChange(labelBefore);
+            return;
+        }
+
         if (!TryUpdatePaintedPixel(frame, px, py, selectedColor))
         {
             Redraw();
@@ -592,7 +637,7 @@ internal sealed class MainForm : Form
             return;
         }
 
-        _undoStacks[_currentFrameIndex].Push(ClonePixels(frame.Pixels));
+        _undoStacks[_currentFrameIndex].Push(frame.Clone());
         _redoStacks[_currentFrameIndex].Clear();
     }
 
@@ -604,9 +649,10 @@ internal sealed class MainForm : Form
             return;
         }
 
-        _redoStacks[_currentFrameIndex].Push(ClonePixels(frame.Pixels));
-        frame.Pixels = _undoStacks[_currentFrameIndex].Pop();
-        Redraw();
+        var labelBefore = FrameLabel(_currentFrameIndex, frame);
+        _redoStacks[_currentFrameIndex].Push(frame.Clone());
+        frame.CopyFrom(_undoStacks[_currentFrameIndex].Pop());
+        RefreshAfterFrameChange(labelBefore);
     }
 
     private void Redo()
@@ -617,16 +663,10 @@ internal sealed class MainForm : Form
             return;
         }
 
-        _undoStacks[_currentFrameIndex].Push(ClonePixels(frame.Pixels));
-        frame.Pixels = _redoStacks[_currentFrameIndex].Pop();
-        Redraw();
-    }
-
-    private static byte[] ClonePixels(byte[] pixels)
-    {
-        var copy = new byte[pixels.Length];
-        Buffer.BlockCopy(pixels, 0, copy, 0, pixels.Length);
-        return copy;
+        var labelBefore = FrameLabel(_currentFrameIndex, frame);
+        _undoStacks[_currentFrameIndex].Push(frame.Clone());
+        frame.CopyFrom(_redoStacks[_currentFrameIndex].Pop());
+        RefreshAfterFrameChange(labelBefore);
     }
 
     private void StepFrame(int delta)

@@ -15,17 +15,22 @@ from bane.data.pic_decoder import (
     PIC_HEIGHT,
     PIC_WIDTH,
     decode_pic_file,
-    decode_pic_frames,
+    decode_pic_records,
 )
 from bane.data.sprite_decoder import (
-    DEFAULT_16_PALETTE,
+    TITLEPAG_PALETTE,
     decode_ega_file,
     decode_ega_frames,
 )
 
 
-def _load_file(path: Path, args) -> tuple[list, int]:
-    """Load frames from a .PIC or .EGA file. Returns (frames, frame_index)."""
+def _load_file(path: Path, args) -> tuple[list, list[int], int]:
+    """Load frames from a .PIC or .EGA file.
+
+    Returns (frames, frame_numbers, frame_index). ``frame_numbers[i]`` is the
+    1-based number of ``frames[i]``: for a .PIC it is the game's frame number
+    (record + 1), which skips empty records instead of renumbering.
+    """
     plane_order = [int(ch) for ch in args.plane_order.strip()]
     msb_first = not args.lsb_first
 
@@ -33,8 +38,11 @@ def _load_file(path: Path, args) -> tuple[list, int]:
         frames = decode_ega_frames(path)
         if not frames:
             frames = [decode_ega_file(path)]
+        numbers = list(range(1, len(frames) + 1))
     else:
-        frames = decode_pic_frames(data=path.read_bytes(), header_skip=args.header_skip, msb_first=msb_first)
+        records = decode_pic_records(path.read_bytes(), header_skip=args.header_skip, msb_first=msb_first)
+        numbers = [i + 1 for i, f in enumerate(records) if f is not None]
+        frames = [f for f in records if f is not None]
         if not frames:
             frames = [decode_pic_file(
                 str(path),
@@ -43,10 +51,13 @@ def _load_file(path: Path, args) -> tuple[list, int]:
                 layout=args.layout,
                 header_skip=args.header_skip,
                 plane_order=plane_order,
+                msb_first=msb_first,
             )]
+            numbers = [1]
 
-    frame_index = max(0, min(args.frame, len(frames) - 1))
-    return frames, frame_index
+    # Start on the requested frame number, or the nearest one after it.
+    frame_index = next((i for i, n in enumerate(numbers) if n >= args.frame), len(frames) - 1)
+    return frames, numbers, frame_index
 
 
 def main() -> None:
@@ -79,8 +90,8 @@ def main() -> None:
     parser.add_argument(
         "--frame",
         type=int,
-        default=0,
-        help="Initial frame index",
+        default=1,
+        help="Initial frame number, 1-based as the game numbers them (frame 1 = record 0)",
     )
     parser.add_argument(
         "--msb-first",
@@ -111,7 +122,7 @@ def main() -> None:
     )
     file_index = next((i for i, p in enumerate(sibling_files) if p == current_file), 0)
 
-    frames, frame_index = _load_file(current_file, args)
+    frames, numbers, frame_index = _load_file(current_file, args)
     sprite = frames[frame_index]
 
     pygame.init()
@@ -138,13 +149,13 @@ def main() -> None:
                 elif event.key == pygame.K_UP and len(sibling_files) > 1:
                     file_index = (file_index - 1) % len(sibling_files)
                     current_file = sibling_files[file_index]
-                    frames, frame_index = _load_file(current_file, args)
+                    frames, numbers, frame_index = _load_file(current_file, args)
                     sprite = frames[frame_index]
                     pygame.display.set_caption(f"Bane Engine — {current_file.name}")
                 elif event.key == pygame.K_DOWN and len(sibling_files) > 1:
                     file_index = (file_index + 1) % len(sibling_files)
                     current_file = sibling_files[file_index]
-                    frames, frame_index = _load_file(current_file, args)
+                    frames, numbers, frame_index = _load_file(current_file, args)
                     sprite = frames[frame_index]
                     pygame.display.set_caption(f"Bane Engine — {current_file.name}")
 
@@ -163,7 +174,10 @@ def main() -> None:
 
         file_info = f"{current_file.name} ({file_index + 1}/{len(sibling_files)})"
         if len(frames) > 1:
-            frame_info = f"frame {frame_index + 1}/{len(frames)} ({sprite.width}x{sprite.height})"
+            frame_info = (
+                f"frame {numbers[frame_index]} ({frame_index + 1} of {len(frames)}) "
+                f"({sprite.width}x{sprite.height})"
+            )
         else:
             frame_info = f"{sprite.width}x{sprite.height}"
         text_surf = font.render(f"{file_info}  {frame_info}", True, (200, 200, 200))
@@ -175,7 +189,7 @@ def main() -> None:
         controls = font.render(controls_text, True, (120, 120, 120))
         screen.blit(controls, (10, win_h - 30))
 
-        palette = DEFAULT_16_PALETTE
+        palette = sprite.palette or TITLEPAG_PALETTE
         palette_y = win_h - 60
         for i, color in enumerate(palette):
             px = 10 + i * 20

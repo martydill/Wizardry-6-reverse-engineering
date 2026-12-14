@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pygame
 
-from bane.data.pic_decoder import PIC_HEIGHT, PIC_WIDTH, decode_pic_file, decode_pic_frames
-from bane.data.sprite_decoder import DEFAULT_16_PALETTE
+from bane.data.pic_decoder import PIC_HEIGHT, PIC_WIDTH, decode_pic_file, decode_pic_records
+from bane.data.sprite_decoder import TITLEPAG_PALETTE
 
 
 def main() -> None:
@@ -45,8 +45,8 @@ def main() -> None:
     parser.add_argument(
         "--frame",
         type=int,
-        default=0,
-        help="Initial frame index",
+        default=1,
+        help="Initial frame number, 1-based as the game numbers them (frame 1 = record 0)",
     )
     parser.add_argument(
         "--msb-first",
@@ -61,8 +61,8 @@ def main() -> None:
     parser.add_argument(
         "--transparent",
         type=int,
-        default=-1,
-        help="Palette index to treat as transparent (default: none)",
+        default=15,
+        help="Palette index to treat as transparent (default: 15, as the game does; -1 = none)",
     )
     args = parser.parse_args()
     plane_order = [int(ch) for ch in args.plane_order.strip()]
@@ -71,13 +71,16 @@ def main() -> None:
         raise SystemExit("Choose only one of --msb-first or --lsb-first")
     msb_first = not args.lsb_first
 
-    frames = decode_pic_frames(
-        data=args.file.read_bytes(),
+    records = decode_pic_records(
+        args.file.read_bytes(),
         header_skip=args.header_skip,
         msb_first=msb_first,
     )
+    # Keep the game's 1-based frame numbers: empty records are skipped, not renumbered.
+    numbers = [i + 1 for i, f in enumerate(records) if f is not None]
+    frames = [f for f in records if f is not None]
     if frames:
-        frame_index = max(0, min(args.frame, len(frames) - 1))
+        frame_index = next((i for i, n in enumerate(numbers) if n >= args.frame), len(frames) - 1)
         sprite = frames[frame_index]
     else:
         frame_index = 0
@@ -89,6 +92,7 @@ def main() -> None:
             layout=args.layout,
             header_skip=args.header_skip,
             plane_order=plane_order,
+            msb_first=msb_first,
         )
 
     pygame.init()
@@ -126,7 +130,7 @@ def main() -> None:
 
         if frames:
             info = (
-                f"{args.file.name} frame {frame_index + 1}/{len(frames)} "
+                f"{args.file.name} frame {numbers[frame_index]} ({frame_index + 1} of {len(frames)}) "
                 f"({sprite.width}x{sprite.height}) skip={args.header_skip}"
             )
         else:
@@ -144,7 +148,7 @@ def main() -> None:
         screen.blit(controls, (10, win_h - 30))
 
         palette_y = win_h - 60
-        for i, color in enumerate(DEFAULT_16_PALETTE):
+        for i, color in enumerate(sprite.palette or TITLEPAG_PALETTE):
             px = 10 + i * 20
             pygame.draw.rect(screen, color, (px, palette_y, 18, 18))
             pygame.draw.rect(screen, (100, 100, 100), (px, palette_y, 18, 18), 1)
