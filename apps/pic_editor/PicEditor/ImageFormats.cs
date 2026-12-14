@@ -30,6 +30,15 @@ internal sealed class IndexedFrame
         IsEmptySlot = IsEmptySlot,
     };
 
+    /// <summary>Makes this frame a copy of <paramref name="other"/> (size, pixels and empty flag).</summary>
+    public void CopyFrom(IndexedFrame other)
+    {
+        Width = other.Width;
+        Height = other.Height;
+        Pixels = other.Pixels.ToArray();
+        IsEmptySlot = other.IsEmptySlot;
+    }
+
     /// <summary>An 8x8 placeholder for an empty PIC frame record, all colour 15 (transparent).</summary>
     public static IndexedFrame CreateEmptySlot() => new IndexedFrame
     {
@@ -610,31 +619,32 @@ internal static class ImageFormats
         return encoded.ToArray();
     }
 
+    /// <param name="index">0-based position; messages give the 1-based frame number.</param>
     private static void ValidatePicFrame(IndexedFrame frame, int index)
     {
         if (frame.Width <= 0 || frame.Height <= 0 || frame.Width % 8 != 0 || frame.Height % 8 != 0)
         {
-            throw new InvalidDataException($"PIC frame {index} must have dimensions in 8x8 tile units.");
+            throw new InvalidDataException($"PIC frame {index + 1} must have dimensions in 8x8 tile units.");
         }
 
         var widthTiles = frame.Width / 8;
         var heightTiles = frame.Height / 8;
         if (widthTiles > MaxPicWidthTiles || heightTiles > MaxPicHeightTiles)
         {
-            throw new InvalidDataException($"PIC frame {index} exceeds maximum tile dimensions.");
+            throw new InvalidDataException($"PIC frame {index + 1} exceeds maximum tile dimensions.");
         }
 
         var tileCount = checked(widthTiles * heightTiles);
         if (tileCount > MaxPicMaskTiles)
         {
             throw new InvalidDataException(
-                $"PIC frame {index} uses {tileCount} tiles, exceeding the {MaxPicMaskTiles}-tile mask limit.");
+                $"PIC frame {index + 1} uses {tileCount} tiles, exceeding the {MaxPicMaskTiles}-tile mask limit.");
         }
 
         var expectedPixelCount = checked(frame.Width * frame.Height);
         if (frame.Pixels.Length != expectedPixelCount)
         {
-            throw new InvalidDataException($"PIC frame {index} pixel data length does not match dimensions.");
+            throw new InvalidDataException($"PIC frame {index + 1} pixel data length does not match dimensions.");
         }
     }
 

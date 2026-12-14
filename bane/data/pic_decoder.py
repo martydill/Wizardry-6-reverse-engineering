@@ -90,6 +90,9 @@ def _decode_rle(data: bytes) -> bytes:
 def _parse_frame_records(
     decompressed: bytes,
     header_size: int,
+    *,
+    max_records: int | None = PIC_MAX_RECORDS,
+    max_tiles: int | None = PIC_MAX_TILES,
 ) -> list[tuple[int, int, int, bytes] | None]:
     """Parse the frame table into one entry per record (None for an empty one).
 
@@ -99,8 +102,11 @@ def _parse_frame_records(
     a 20-byte LSB-first tile presence mask. A record is empty when either
     dimension is zero, or when it has more tiles than the mask can describe.
     At most 25 records are read, as the game's table never has more.
+    ``max_records`` / ``max_tiles`` = None lift those two limits.
     """
-    record_count = min(header_size // PIC_FRAME_RECORD_SIZE, PIC_MAX_RECORDS)
+    record_count = header_size // PIC_FRAME_RECORD_SIZE
+    if max_records is not None:
+        record_count = min(record_count, max_records)
     records: list[tuple[int, int, int, bytes] | None] = []
 
     for idx in range(record_count):
@@ -118,7 +124,7 @@ def _parse_frame_records(
         if (
             width_tiles == 0
             or height_tiles == 0
-            or width_tiles * height_tiles > PIC_MAX_TILES
+            or (max_tiles is not None and width_tiles * height_tiles > max_tiles)
         ):
             records.append(None)
             continue
@@ -132,8 +138,13 @@ def _iter_frame_entries(
     decompressed: bytes,
     header_size: int,
 ) -> list[tuple[int, int, int, bytes]]:
-    """Non-empty frame records in table order (renumbered: see _parse_frame_records)."""
-    return [r for r in _parse_frame_records(decompressed, header_size) if r is not None]
+    """Non-empty frame records in table order (renumbered: see _parse_frame_records).
+
+    Kept as before: every record in the header (no 25-record cap), and frames
+    of any tile count (tiles past the 160 the mask describes are absent).
+    """
+    records = _parse_frame_records(decompressed, header_size, max_records=None, max_tiles=None)
+    return [r for r in records if r is not None]
 
 
 def _decode_frame(
@@ -155,7 +166,8 @@ def _decode_frame(
 
     # Tile indices are row-major; mask bit N (LSB-first) = tile N.
     for tile_idx in range(total_tiles):
-        if not mask_bytes[tile_idx // 8] & (1 << (tile_idx % 8)):
+        byte_pos = tile_idx // 8
+        if byte_pos >= len(mask_bytes) or not mask_bytes[byte_pos] & (1 << (tile_idx % 8)):
             continue
         if ptr + 32 > len(decompressed):
             break
@@ -204,11 +216,22 @@ def decode_pic_frames(
 
     Empty records are dropped, so list positions are not the game's frame
     numbers when a file has gaps; use decode_pic_records for those.
+
+    This keeps its original behaviour, which callers that pick frames by list
+    position (e.g. loaders/render_credits.py) rely on: no 25-record cap,
+    frames over 160 tiles are decoded (tiles the mask cannot describe are
+    transparent), and a frame whose payload runs past the data is dropped.
     """
-    return [
-        f for f in decode_pic_records(data, header_skip=header_skip, msb_first=msb_first)
-        if f is not None
-    ]
+    decompressed, header_size = _decompress_with_header(data, header_skip)
+    frames: list[Sprite] = []
+    for offset, width_tiles, height_tiles, mask_bytes in _iter_frame_entries(decompressed, header_size):
+        byte_len = sum(b.bit_count() for b in mask_bytes) * 32
+        if offset + byte_len > len(decompressed):
+            continue
+        frames.append(
+            _decode_frame(decompressed, offset, width_tiles, height_tiles, mask_bytes, msb_first)
+        )
+    return frames
 
 
 def _transpose_packed_to_planar_OLD(data: bytes, header_size: int = 0x258) -> bytes:

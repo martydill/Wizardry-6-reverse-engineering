@@ -160,10 +160,10 @@ Index 15: Cyan → transparent
 - `_decode_rle(data)` — decompresses the raw file bytes
 - `_parse_frame_records(decompressed, header_size)` — parses the 600-byte frame table, one entry per record (`None` = empty)
 - `decode_pic_records(data)` — full pipeline; index `i` is the game's frame `i + 1`, `None` for empty records
-- `decode_pic_frames(data)` — the same, with empty records dropped (positions are not game frame numbers)
+- `decode_pic_frames(data)` — the non-empty frames as a plain list (positions are not game frame numbers). It keeps its original behaviour for callers that pick frames by position: no 25-record cap, frames over 160 tiles decoded with the extra tiles transparent, and frames whose payload runs past the data dropped.
 
-A payload cut short by the end of the data keeps the tiles that are present; the rest
-stay transparent.
+In `decode_pic_records`, a payload cut short by the end of the data keeps the tiles
+that are present; the rest stay transparent.
 
 ```python
 decompressed = _decode_rle(raw_bytes)

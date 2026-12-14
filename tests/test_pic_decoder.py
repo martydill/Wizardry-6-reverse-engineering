@@ -65,3 +65,13 @@ def test_truncated_payload_keeps_frame_with_available_tiles():
     assert sprite is not None
     assert sprite.pixels[0] == 5
     assert sprite.pixels[8] == 15
+
+
+def test_frames_keep_original_behaviour_for_callers_that_index_by_position():
+    header = bytearray(600)
+    _record(header, 0, 600, 2, 1, b"\x03")           # two tiles, only one stored: dropped
+    _record(header, 1, 600, 21, 8, b"\x01")          # 168 tiles > 160: still decoded
+    frames = decode_pic_frames(_rle(bytes(header) + _tile(5)))
+    assert len(frames) == 1
+    assert (frames[0].width, frames[0].height) == (168, 64)
+    assert frames[0].pixels[0] == 5

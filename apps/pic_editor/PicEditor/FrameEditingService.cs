@@ -7,15 +7,19 @@ internal static class FrameEditingService
 {
     public static IndexedFrame Copy(IndexedFrame frame) => frame.Clone();
 
+    /// <summary>
+    /// Copies <paramref name="source"/> into <paramref name="target"/>. Sizes must match, except that
+    /// an empty PIC slot takes on the pasted frame's size, and pasting an empty slot empties the target.
+    /// </summary>
     public static bool Paste(IndexedFrame target, IndexedFrame source)
     {
-        if (target.Width != source.Width || target.Height != source.Height)
+        var sizeMayChange = target.IsEmptySlot || source.IsEmptySlot;
+        if (!sizeMayChange && (target.Width != source.Width || target.Height != source.Height))
         {
             return false;
         }
 
-        target.Pixels = source.Pixels.ToArray();
-        target.IsEmptySlot = source.IsEmptySlot;
+        target.CopyFrom(source);
         return true;
     }
 

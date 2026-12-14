@@ -31,8 +31,9 @@ Standalone WinForms pixel-art editor for Wizardry 6 portrait and monster art fil
 - **WPORT**: saves back to binary WPORT format (tile-planar 24×24 frames, padded to 4096 bytes).
 - **PIC frame numbering**: frames are numbered from 1 as the game numbers them (frame N =
   frame record N-1). Empty records between frames load as `(empty)` placeholder slots so later
-  frames keep their numbers; they are saved back as empty records, and painting one makes it a
-  real frame. A PIC holds at most 25 frames, and a frame at most 160 8×8 tiles.
+  frames keep their numbers; they are saved back as empty records. Painting one makes it a
+  real frame, pasting any frame into one gives it that frame's size, and pasting an empty slot
+  onto a frame empties it. Undo restores the frame's size and empty state as well as its pixels. A PIC holds at most 25 frames, and a frame at most 160 8×8 tiles.
 - **PIC**: saves back to `.PIC`: a 600-byte (25-record) frame table, every tile of each
   frame marked present, RLE-encoded as literal runs in 0x1000-byte chunks. The file is larger
   than the original but decodes the same way. (`ImageFormats.SavePicEditProject` can also write
