@@ -17,7 +17,7 @@ This repo currently has three tools.
 [Character Roster Editor](apps/character_roster_editor/)  - an editor for character rosters (PCFILE.DBS)
 <img src="./media/apps-character-roster-editor.png">
 
-[Map Editor](apps/map_editor/) - an editor for the world maps in NEWGAME.DBS, SAVEGAME.DBS and SCENARIO.DBS (walls, features, events, encounters, flags and party start; see [docs/MAP_EDITOR.md](docs/MAP_EDITOR.md))
+[Map Editor](apps/map_editor/) - an editor for the world maps with a built in 3d map viewer [docs/MAP_EDITOR.md](docs/MAP_EDITOR.md))
 <img src="./media/apps-map-editor.png">
 
 ### Stuff that has been reverse engineered 
