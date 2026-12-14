@@ -91,10 +91,9 @@ internal sealed class MainForm : Form
         _frameList.SelectedItemChanged += (_, __) =>
         {
             var selectedIndex = _frameList.Items.IndexOf(_frameList.SelectedItem);
-            if (selectedIndex >= 0)
+            if (selectedIndex >= 0 && selectedIndex != _currentFrameIndex)
             {
-                _currentFrameIndex = selectedIndex;
-                ReloadFrameStrip();
+                SelectFrameInStrip(selectedIndex);
                 Redraw();
             }
         };
@@ -383,7 +382,7 @@ internal sealed class MainForm : Form
                 Height = 86,
                 Padding = new Padding(2),
                 Margin = new Padding(2),
-                BackColor = frameIndex == _currentFrameIndex ? Color.FromArgb(180, 210, 255) : Color.FromArgb(233, 236, 239),
+                BackColor = frameIndex == _currentFrameIndex ? SelectedCardColor : CardColor,
                 Cursor = Cursors.Hand,
             };
 
@@ -411,9 +410,13 @@ internal sealed class MainForm : Form
 
             void SelectFrame(object? _, EventArgs __)
             {
-                _currentFrameIndex = frameIndex;
+                if (frameIndex == _currentFrameIndex)
+                {
+                    return;
+                }
+
+                SelectFrameInStrip(frameIndex);
                 _frameList.SelectedItem = _frameList.Items[frameIndex];
-                ReloadFrameStrip();
                 Redraw();
             }
 
@@ -424,6 +427,47 @@ internal sealed class MainForm : Form
             card.Controls.Add(thumbnail);
             card.Controls.Add(label);
             _frameStrip.Controls.Add(card);
+        }
+    }
+
+    private static readonly Color SelectedCardColor = Color.FromArgb(180, 210, 255);
+    private static readonly Color CardColor = Color.FromArgb(233, 236, 239);
+
+    /// <summary>
+    /// Makes <paramref name="newIndex"/> the current frame without rebuilding the strip, which made
+    /// every thumbnail flicker: only the two cards involved are touched. The frame being left gets a
+    /// fresh thumbnail, since it may have been drawn on while it was selected.
+    /// </summary>
+    private void SelectFrameInStrip(int newIndex)
+    {
+        var previousIndex = _currentFrameIndex;
+        _currentFrameIndex = newIndex;
+        if (_document == null || _frameStrip.Controls.Count != _document.Frames.Count)
+        {
+            ReloadFrameStrip();
+            return;
+        }
+
+        if (previousIndex >= 0 && previousIndex < _frameStrip.Controls.Count && previousIndex != newIndex)
+        {
+            var previousCard = _frameStrip.Controls[previousIndex];
+            previousCard.BackColor = CardColor;
+            foreach (Control child in previousCard.Controls)
+            {
+                if (child is PictureBox pictureBox)
+                {
+                    var oldImage = pictureBox.Image;
+                    pictureBox.Image = RenderFrameThumbnail(_document.Frames[previousIndex], 80, 64);
+                    oldImage?.Dispose();
+                }
+            }
+        }
+
+        if (newIndex >= 0 && newIndex < _frameStrip.Controls.Count)
+        {
+            var card = _frameStrip.Controls[newIndex];
+            card.BackColor = SelectedCardColor;
+            _frameStrip.ScrollControlIntoView(card);
         }
     }
 
@@ -682,9 +726,8 @@ internal sealed class MainForm : Form
             return;
         }
 
-        _currentFrameIndex = next;
+        SelectFrameInStrip(next);
         _frameList.SelectedItem = _frameList.Items[next];
-        ReloadFrameStrip();
         Redraw();
     }
 
