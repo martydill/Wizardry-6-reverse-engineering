@@ -8,12 +8,44 @@ namespace CharacterRosterEditor;
 
 internal sealed class CharacterRecord
 {
-    private const int RecordSize = 0x01B0;
+    public const int RecordSize = 0x01B0;
+    public const int MaxNameLength = 8;
+    public const int InventoryEntryCount = 20;
+    public const int InventoryPageSize = 10;
+    public const int PortraitCount = 42;
+
     private const int InventoryOffset = 0x040;
     private const int InventoryEntrySize = 8;
-    private const int InventoryEntryCount = 20;
+    private const int SkillBlockOffset = 0x134;
+    private const int SkillBlockLength = 30;
 
-    public int SlotIndex { get; private set; }
+    // Lossless byte <-> char mapping, so names with unusual bytes survive a load/save unchanged.
+    private static readonly Encoding NameEncoding = Encoding.GetEncoding(28591);
+
+    /// <summary>
+    /// Record regions whose meaning is not yet decoded (see file_format_docs/PCFILE_DBS.md).
+    /// They are exposed only as raw bytes.
+    /// </summary>
+    public static readonly IReadOnlyList<RecordRegion> UnknownRegions = new[]
+    {
+        new RecordRegion(0x00C, 12, "Early words 0x00C..0x017"),
+        new RecordRegion(0x0E0, 0x04C, "Middle block 0x0E0..0x12B"),
+        new RecordRegion(0x13E, 1, "Skill block hole (index 10)"),
+        new RecordRegion(0x145, 5, "Skill block holes (indices 17..21)"),
+        new RecordRegion(0x152, 0x036, "Pre-spell block 0x152..0x187"),
+        new RecordRegion(0x194, 8, "Late block 0x194..0x19B"),
+        new RecordRegion(0x1A0, 9, "Late block 0x1A0..0x1A8 (0x1A5 = cached viewer byte)"),
+        new RecordRegion(0x1AB, 1, "Late byte 0x1AB"),
+        new RecordRegion(0x1AE, 2, "Trailing bytes 0x1AE..0x1AF"),
+    };
+
+    // Name as decoded at load time; the name bytes are rewritten only when Name changes.
+    private string _loadedName = string.Empty;
+
+    // Validation problems already present in the file when the record was loaded.
+    private HashSet<string> _baselineWarningCodes = new HashSet<string>(StringComparer.Ordinal);
+
+    public int SlotIndex { get; internal set; }
 
     public string Name { get; set; } = string.Empty;
 
@@ -107,6 +139,8 @@ internal sealed class CharacterRecord
         }
 
         RawRecordBytes = new byte[RecordSize];
+        _loadedName = string.Empty;
+        _baselineWarningCodes.Clear();
     }
 
     public static CharacterRecord FromBytes(int slotIndex, byte[] data)
@@ -116,11 +150,13 @@ internal sealed class CharacterRecord
             throw new InvalidDataException($"Character record must be {RecordSize} bytes.");
         }
 
+        var name = ReadName(data, 0x000, MaxNameLength);
         var record = new CharacterRecord
         {
             SlotIndex = slotIndex,
             RawRecordBytes = data.ToArray(),
-            Name = ReadFixedString(data, 0x000, 8),
+            _loadedName = name,
+            Name = name,
             AgeDays = BitConverter.ToUInt32(data, 0x008),
             HitPointsCurrent = BitConverter.ToUInt16(data, 0x018),
             HitPointsMax = BitConverter.ToUInt16(data, 0x01A),
@@ -163,6 +199,7 @@ internal sealed class CharacterRecord
             entry.Byte7 = data[offset + 7];
         }
 
+        record._baselineWarningCodes = new HashSet<string>(record.CollectWarnings().Select(warning => warning.Code), StringComparer.Ordinal);
         return record;
     }
 
@@ -174,7 +211,11 @@ internal sealed class CharacterRecord
             Array.Resize(ref result, targetRecordSize);
         }
 
-        WriteFixedString(result, 0x000, 8, Name);
+        if (!string.Equals(Name ?? string.Empty, _loadedName, StringComparison.Ordinal))
+        {
+            WriteName(result, 0x000, MaxNameLength, Name ?? string.Empty);
+        }
+
         WriteUInt32(result, 0x008, AgeDays);
         WriteUInt16(result, 0x018, HitPointsCurrent);
         WriteUInt16(result, 0x01A, HitPointsMax);
@@ -220,22 +261,230 @@ internal sealed class CharacterRecord
         return result;
     }
 
+    /// <summary>Creates an independent copy of this record (all known and unknown bytes) for another slot.</summary>
+    public CharacterRecord CloneToSlot(int slotIndex)
+    {
+        return FromBytes(slotIndex, ToBytes(Math.Max(RawRecordBytes.Length, RecordSize)));
+    }
+
+    public bool IsSpellKnown(int spellId)
+    {
+        if (spellId < 0 || spellId >= KnownSpellsBitset.Length * 8)
+        {
+            return false;
+        }
+
+        return (KnownSpellsBitset[spellId >> 3] & (1 << (spellId & 7))) != 0;
+    }
+
+    public void SetSpellKnown(int spellId, bool known)
+    {
+        if (spellId < 0 || spellId >= KnownSpellsBitset.Length * 8)
+        {
+            throw new ArgumentOutOfRangeException(nameof(spellId));
+        }
+
+        var mask = (byte)(1 << (spellId & 7));
+        if (known)
+        {
+            KnownSpellsBitset[spellId >> 3] |= mask;
+        }
+        else
+        {
+            KnownSpellsBitset[spellId >> 3] &= (byte)~mask;
+        }
+    }
+
+    /// <summary>
+    /// Sets each inventory page count to (index of last occupied slot on that page + 1), so every
+    /// item on the page is visible to the game's viewer.
+    /// </summary>
+    public void RecalculateInventoryPageCounts()
+    {
+        InventoryPage1Count = (byte)CountVisibleSlots(0);
+        InventoryPage2Count = (byte)CountVisibleSlots(InventoryPageSize);
+    }
+
+    /// <summary>
+    /// Sum of the per-entry load contributions in tenths. Stack quantities are not applied because
+    /// the game's stackable-type table is not decoded yet.
+    /// </summary>
+    public int ComputeInventoryLoadTenths()
+    {
+        return Inventory.Where(entry => entry.ItemId != 0).Sum(entry => (int)entry.LoadTenths);
+    }
+
+    public byte[] ReadBytes(int offset, int length)
+    {
+        var current = ToBytes(Math.Max(RawRecordBytes.Length, RecordSize));
+        var result = new byte[length];
+        Buffer.BlockCopy(current, offset, result, 0, length);
+        return result;
+    }
+
+    /// <summary>Writes bytes into one of the <see cref="UnknownRegions"/>. Mapped fields cannot be written this way.</summary>
+    public void WriteUnknownBytes(int offset, byte[] bytes)
+    {
+        if (bytes == null)
+        {
+            throw new ArgumentNullException(nameof(bytes));
+        }
+
+        var inside = UnknownRegions.Any(region => offset >= region.Offset && offset + bytes.Length <= region.Offset + region.Length);
+        if (!inside)
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset), $"Range 0x{offset:X3}+{bytes.Length} is not inside an unknown region.");
+        }
+
+        if (offset >= SkillBlockOffset && offset + bytes.Length <= SkillBlockOffset + SkillBlockLength)
+        {
+            Buffer.BlockCopy(bytes, 0, Skills, offset - SkillBlockOffset, bytes.Length);
+        }
+        else
+        {
+            Buffer.BlockCopy(bytes, 0, RawRecordBytes, offset, bytes.Length);
+        }
+    }
+
+    /// <summary>Plausibility checks for an active character. Returns human-readable warnings.</summary>
+    public IReadOnlyList<string> GetValidationWarnings()
+    {
+        return CollectWarnings().Select(warning => warning.Message).ToList();
+    }
+
+    /// <summary>
+    /// Warnings for problems that were not already present when the record was loaded. Values the
+    /// game itself wrote (for example an over-encumbered character) are not reported on every save.
+    /// </summary>
+    public IReadOnlyList<string> GetNewValidationWarnings()
+    {
+        return CollectWarnings()
+            .Where(warning => !_baselineWarningCodes.Contains(warning.Code))
+            .Select(warning => warning.Message)
+            .ToList();
+    }
+
+    private List<(string Code, string Message)> CollectWarnings()
+    {
+        var warnings = new List<(string Code, string Message)>();
+        if (!IsActive)
+        {
+            return warnings;
+        }
+
+        var name = Name ?? string.Empty;
+        if (name.Length > MaxNameLength)
+        {
+            warnings.Add(("name-length", $"Name is longer than {MaxNameLength} characters and will be truncated."));
+        }
+
+        if (name.Any(c => !IsValidNameCharacter(c)))
+        {
+            warnings.Add(("name-chars", "Name contains characters outside printable ASCII."));
+        }
+
+        if (HitPointsCurrent > HitPointsMax)
+        {
+            warnings.Add(("hp", $"HP current ({HitPointsCurrent}) is above HP max ({HitPointsMax})."));
+        }
+
+        if (StaminaCurrent > StaminaMax)
+        {
+            warnings.Add(("stamina", $"Stamina current ({StaminaCurrent}) is above stamina max ({StaminaMax})."));
+        }
+
+        if (LoadCurrentTenths > LoadMaxTenths)
+        {
+            warnings.Add(("load", $"Current load ({LoadCurrentTenths / 10.0:0.0}) is above max load ({LoadMaxTenths / 10.0:0.0})."));
+        }
+
+        for (var i = 0; i < SpellPointsCurrent.Length; i++)
+        {
+            if (SpellPointsCurrent[i] > SpellPointsMax[i])
+            {
+                warnings.Add(("sp-" + i, $"{SpellCatalog.SchoolNames[i]} spell points current ({SpellPointsCurrent[i]}) is above max ({SpellPointsMax[i]})."));
+            }
+        }
+
+        if (!LookupTables.Races.ContainsKey(RaceId))
+        {
+            warnings.Add(("race", $"Race id {RaceId} is not a known race."));
+        }
+
+        if (!LookupTables.Genders.ContainsKey(GenderId))
+        {
+            warnings.Add(("gender", $"Gender id {GenderId} is not 0 (male) or 1 (female)."));
+        }
+
+        if (!LookupTables.Classes.ContainsKey(ClassId))
+        {
+            warnings.Add(("class", $"Class id {ClassId} is not a known class."));
+        }
+
+        if (InventoryPage1Count > InventoryPageSize || InventoryPage2Count > InventoryPageSize)
+        {
+            warnings.Add(("page-overflow", $"Inventory page counts ({InventoryPage1Count}, {InventoryPage2Count}) exceed {InventoryPageSize} slots per page."));
+        }
+
+        if (InventoryPage1Count < CountVisibleSlots(0) || InventoryPage2Count < CountVisibleSlots(InventoryPageSize))
+        {
+            warnings.Add(("page-hidden", "Some inventory items are beyond the page counts and may be hidden in the game."));
+        }
+
+        for (var spellId = SpellCatalog.SpellCount; spellId < KnownSpellsBitset.Length * 8; spellId++)
+        {
+            if (IsSpellKnown(spellId))
+            {
+                warnings.Add(("spell-bits", $"Known-spell bit {spellId} is set, but spell ids only run 0..{SpellCatalog.SpellCount - 1}."));
+                break;
+            }
+        }
+
+        return warnings;
+    }
+
+    private int CountVisibleSlots(int pageStart)
+    {
+        for (var i = InventoryPageSize - 1; i >= 0; i--)
+        {
+            if (Inventory[pageStart + i].ItemId != 0)
+            {
+                return i + 1;
+            }
+        }
+
+        return 0;
+    }
+
     public string GetRaceDisplayName() => LookupTables.Races.TryGetValue(RaceId, out var value) ? value : $"Unknown ({RaceId})";
 
     public string GetGenderDisplayName() => LookupTables.Genders.TryGetValue(GenderId, out var value) ? value : $"Unknown ({GenderId})";
 
     public string GetClassDisplayName() => LookupTables.Classes.TryGetValue(ClassId, out var value) ? value : $"Unknown ({ClassId})";
 
-    private static string ReadFixedString(byte[] data, int offset, int length)
+    public static bool IsValidNameCharacter(char c) => c >= 0x20 && c <= 0x7E;
+
+    private static string ReadName(byte[] data, int offset, int length)
     {
-        var text = Encoding.ASCII.GetString(data, offset, length);
-        return text.TrimEnd('\0', ' ');
+        var end = 0;
+        while (end < length && data[offset + end] != 0)
+        {
+            end++;
+        }
+
+        return NameEncoding.GetString(data, offset, end).TrimEnd(' ');
     }
 
-    private static void WriteFixedString(byte[] data, int offset, int length, string text)
+    private static void WriteName(byte[] data, int offset, int length, string text)
     {
-        var bytes = Encoding.ASCII.GetBytes((text ?? string.Empty).PadRight(length, '\0').Substring(0, length));
-        Buffer.BlockCopy(bytes, 0, data, offset, length);
+        var buffer = new byte[length];
+        var chars = text.Length > length ? text.Substring(0, length) : text;
+        for (var i = 0; i < chars.Length; i++)
+        {
+            buffer[i] = chars[i] <= 0xFF ? (byte)chars[i] : (byte)'?';
+        }
+
+        Buffer.BlockCopy(buffer, 0, data, offset, length);
     }
 
     private static void WriteUInt16(byte[] data, int offset, ushort value)
@@ -266,6 +515,22 @@ internal sealed class InventoryEntry
     public byte Byte7 { get; set; }
 }
 
+internal sealed class RecordRegion
+{
+    public RecordRegion(int offset, int length, string label)
+    {
+        Offset = offset;
+        Length = length;
+        Label = label;
+    }
+
+    public int Offset { get; }
+
+    public int Length { get; }
+
+    public string Label { get; }
+}
+
 internal static class LookupTables
 {
     public static readonly IReadOnlyDictionary<byte, string> Genders = new Dictionary<byte, string>
@@ -287,7 +552,6 @@ internal static class LookupTables
         [8] = "Felpurr",
         [9] = "Rawulf",
         [10] = "Mook",
-        [11] = "Trynnie",
     };
 
     public static readonly IReadOnlyDictionary<byte, string> Classes = new Dictionary<byte, string>
@@ -298,12 +562,12 @@ internal static class LookupTables
         [3] = "Thief",
         [4] = "Ranger",
         [5] = "Alchemist",
-        [6] = "Bishop",
+        [6] = "Bard",
         [7] = "Psionic",
         [8] = "Valkyrie",
-        [9] = "Bard",
-        [10] = "Samurai",
-        [11] = "Lord",
+        [9] = "Bishop",
+        [10] = "Lord",
+        [11] = "Samurai",
         [12] = "Monk",
         [13] = "Ninja",
     };
